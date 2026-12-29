@@ -6,7 +6,7 @@ calibrated probabilities, plain Python code runs the loop and executes the tools
 reasoning layer handles the cases where the model is unsure. The agent asks when it is unsure and
 declines what the app cannot do.
 
-Status: alpha (`0.1.0a1`). The command line, the app contract and the pipeline work. The example model archives are served from the `v0.1.0a1` GitHub Release (see [docs/models.md](docs/models.md)).
+Status: alpha (`0.1.0a2`). The command line, the app contract and the pipeline work. The example model archives are served from the `v0.1.0a1` GitHub Release (see [docs/models.md](docs/models.md)).
 
 ## Install
 

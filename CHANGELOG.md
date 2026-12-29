@@ -6,6 +6,14 @@ All notable changes to MuSDK™ are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0a2]
+
+### Fixed
+
+- Chat no longer loops on a missing-value question when the next message is a new request; an unread answer now drops the pending question and runs the message as a new request.
+- Typing `cancel`, `never mind`, `forget it`, `stop`, `abort` or `quit` clears a pending question or confirmation.
+- Ambiguous answers still ask again instead of guessing.
+
 ## [0.1.0a1]
 
 First public alpha.
