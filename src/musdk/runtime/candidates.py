@@ -1,0 +1,223 @@
+"""Candidate values for text arguments, read from the request: the model picks one, it never writes one.
+
+Adapted from SystemOneAgents code/src/s1agent/candidates.py
+(github.com/eltzanis/SystemOneAgents, Apache-2.0): quoted spans, content phrases and where a value
+is written. Their path, number, biomedical and CSV readers are left out: our apps take none of them.
+Every candidate is built from words the request writes, in order of appearance, without duplicates.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from functools import cache
+
+from musdk.backends.lexical import STOP_WORDS, words
+from musdk.contract.schema import LanguageHints
+from musdk.runtime.dates import MONTHS, WEEKDAYS
+
+# A quote does not open right after a letter or digit, nor close right before one, so "I'm" is not a quote.
+_QUOTED = re.compile(r"""(?<![A-Za-z0-9])['"`“‘]([^'"`”’]{1,200})['"`”’](?![A-Za-z0-9])""")
+# The same quote rule as _QUOTED, for the whole span with its quote marks.
+_QUOTED_SPAN = re.compile(r"""(?<![A-Za-z0-9])['"`“‘][^'"`’”]{1,200}['"`’”](?![A-Za-z0-9])""")
+_WORD = re.compile(r"[A-Za-z][A-Za-z0-9'+-]*")
+_BREAKS = re.compile(r"[,;:()]|\b(?:and|or|then|with|from|in|on|of|into|to|for|by|as)\b", re.IGNORECASE)
+
+# Words that describe the request rather than name a value ("add buy milk", "please"). An app adds
+# its own through LanguageHints.command_words.
+COMMAND_WORDS = {
+    "add", "create", "make", "put", "new", "remove", "delete", "drop", "erase", "clear", "rename",
+    "change", "set", "move", "list", "show", "item", "items",
+    "my", "your", "please", "thanks", "enough", "now", "later", "again", "also", "just"
+}
+
+_TIME_WORDS = {
+    "today", "tonight", "tomorrow", "yesterday", "day", "days", "week", "weeks", "weekend", "weekends",
+    "month", "months", "year", "years", "next", "this", "coming", "morning", "afternoon", "evening",
+    "night", "noon", "midnight", "after", "before", *WEEKDAYS, *MONTHS, *(month[:3] for month in MONTHS),
+}
+
+
+@cache
+def _title_boundary(extra_words: tuple[str, ...]) -> re.Pattern[str]:
+    words = sorted({"and", "or", "then", "with", "from", "in", "on", "of", "into", "to", "for", "by", "as",
+                    "at", "about", "called", "named", "before", "after", "until", "till", "around",
+                    *extra_words, *WEEKDAYS, *MONTHS, *(month[:3] for month in MONTHS), "today",
+                    "tonight", "tomorrow", "yesterday", "next", "this", "coming"}, key=len, reverse=True)
+    return re.compile(r"[,;:()!?]|\.(?=\s|$)|\b(?:" + "|".join(map(re.escape, words)) + r")\b",
+                      re.IGNORECASE)
+
+
+@cache
+def _blockers(before_words: tuple[str, ...], after_words: tuple[str, ...]) -> tuple[
+        re.Pattern[str] | None, re.Pattern[str] | None]:
+    """Patterns for the words just before and just after a known title that rule it out as a candidate."""
+    def alternation(words: tuple[str, ...]) -> str:
+        return "|".join(re.escape(word) for word in sorted(words, key=len, reverse=True))
+
+    before = (re.compile(rf"\b(?:{alternation(before_words)})\s+(?:(?:the|my|a|an)\s+)?$")
+              if before_words else None)
+    after = re.compile(rf"\s+(?:{alternation(after_words)})\b") if after_words else None
+    return before, after
+
+
+_TITLE_INTRO = re.compile(r"\b(?:to|for|about|called|named|add|create|make)\b", re.IGNORECASE)
+_NO_HINTS = LanguageHints()
+
+
+def _dedup(values: Iterable[str], strip: bool = True) -> list[str]:
+    seen: set[str] = set()
+    out = []
+    for value in values:
+        value = value.strip().rstrip(".,;:?!") if strip else value.strip()
+        if value and value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
+
+
+def quoted(text: str) -> list[str]:
+    """Quoted spans, exactly as written."""
+    return _dedup((m.group(1) for m in _QUOTED.finditer(text)), strip=False)
+
+
+def phrases(text: str, max_words: int = 4, limit: int = 40,
+            known_titles: Iterable[str] = (), hints: LanguageHints = _NO_HINTS) -> list[str]:
+    """Runs of up to max_words content words, plus conservative title phrases.
+
+    Content phrases are cut at punctuation and function words; command and stop words never belong
+    to them. Title phrases keep stop and action words when they follow "to", "for", "about",
+    "called", "named" or an add or rename clause, or when they match a title already in state.
+    Quoted spans are candidates of their own, so they are cut out first. item_nouns and
+    hints are the app's LanguageHints: its item nouns, command words, title boundary words and the
+    blockers that rule a known title out. Without hints no app-specific word is known.
+    """
+    masked = text
+    for span in quoted(text):
+        masked = masked.replace(span, " , ")
+    drop = STOP_WORDS | COMMAND_WORDS | {word.lower() for word in hints.command_words}
+    out = []
+    for chunk in _BREAKS.split(masked):
+        words = [w for w in _WORD.findall(chunk) if w.lower() not in drop and len(w) > 1]
+        for n in range(1, max_words + 1):
+            out += [" ".join(words[i: i + n]) for i in range(len(words) - n + 1)]
+    masked_titles = _QUOTED.sub(lambda match: ";" + " " * (len(match.group(0)) - 1), text)
+    out += _title_phrases(text, masked_titles, known_titles, max_words, _item_filler(hints.item_nouns),
+                          drop, hints)
+    return _dedup(out)[:limit]
+
+
+def _item_filler(item_nouns: Iterable[str]) -> re.Pattern[str] | None:
+    nouns = "|".join(re.escape(noun) for noun in item_nouns)
+    if not nouns:
+        return None
+    return re.compile(rf"^\s*(?:(?:a|an|the)\s+)?(?:new\s+)?(?:{nouns})\b\s*", re.IGNORECASE)
+
+
+def _title_phrases(text: str, masked: str, known_titles: Iterable[str], max_words: int,
+                   filler: re.Pattern[str] | None, drop: set[str], hints: LanguageHints) -> list[str]:
+    found: list[tuple[int, str]] = []
+    excluded = _old_title_source_spans(masked)
+    for title in known_titles:
+        normalized = " ".join(str(title).split())
+        if not normalized:
+            continue
+        pattern = r"(?<![\w])" + r"\s+".join(re.escape(part) for part in normalized.split()) + r"(?![\w])"
+        for match in re.finditer(pattern, masked, re.IGNORECASE):
+            if _known_title_candidate(masked, match.start(), match.end(), excluded, hints):
+                found.append((match.start(), normalized))
+    for match in _TITLE_INTRO.finditer(masked):
+        span = text[match.end(): _title_span_end(masked, match.end(), hints.title_boundary_words)]
+        if filler is not None and match.group(0).lower() in {"add", "create", "make"}:
+            span = filler.sub("", span, count=1)
+        title = _title_from_span(span, max_words, drop)
+        if title is not None:
+            found.append((match.start(), title))
+    found.sort(key=lambda item: item[0])
+    seen: set[str] = set()
+    out = []
+    for _, title in found:
+        key = title.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(title)
+    return out
+
+
+def _old_title_source_spans(masked: str) -> list[tuple[int, int]]:
+    """Ranges between "rename" or "change" and their "to": the old title names a task, not a new title."""
+    spans = []
+    for rename in re.finditer(r"\b(?:rename|change)\b", masked, re.IGNORECASE):
+        to = re.search(r"\bto\b", masked[rename.end():], re.IGNORECASE)
+        if to is not None:
+            spans.append((rename.start(), rename.end() + to.start()))
+    return spans
+
+
+def _known_title_candidate(masked: str, start: int, end: int,
+                           excluded: list[tuple[int, int]], hints: LanguageHints) -> bool:
+    if _inside(start, end, excluded):
+        return False
+    before_blocker, after_blocker = _blockers(hints.title_before_blockers, hints.title_after_blockers)
+    if before_blocker is not None and before_blocker.search(masked[max(0, start - 24):start].lower()):
+        return False
+    return after_blocker is None or after_blocker.match(masked[end:end + 24].lower()) is None
+
+
+def _inside(start: int, end: int, excluded: list[tuple[int, int]]) -> bool:
+    return any(start < span_end and end > span_start for span_start, span_end in excluded)
+
+
+def _title_span_end(masked: str, start: int, boundary_words: tuple[str, ...]) -> int:
+    boundary = _title_boundary(boundary_words).search(masked, start)
+    return boundary.start() if boundary is not None else len(masked)
+
+
+def _title_from_span(span: str, max_words: int, drop: set[str]) -> str | None:
+    """A span of words worth offering as a title, or None if it is too short, long or generic.
+
+    Keeps spans of two to max_words words that mix at least one stop or action word with a real
+    content word, so ordinary content phrases are not duplicated and request filler is left out.
+    """
+    tokens = [match.group(0) for match in _WORD.finditer(span)]
+    if not 2 <= len(tokens) <= max_words:
+        return None
+    lower = [token.lower() for token in tokens]
+    if not any(token in drop for token in lower):
+        return None
+    if not any(token not in drop and token not in _TIME_WORDS for token in lower):
+        return None
+    return " ".join(tokens)
+
+
+def spans(text: str, value: str) -> list[tuple[int, int]]:
+    """Where the request writes a value, as (start, end) pairs, case ignored."""
+    if not value.strip():
+        return []
+    pattern = r"(?<![\w])" + re.escape(value) + r"(?![\w])"
+    return [(m.start(), m.end()) for m in re.finditer(pattern, text, re.IGNORECASE)]
+
+
+def mask_quoted(text: str, fill: str = "x") -> str:
+    """The text with every quoted span replaced by fill characters of the same length."""
+    return _QUOTED_SPAN.sub(lambda match: fill * len(match.group(0)), text)
+
+
+def has_phrase(request: str, value: str, hints: LanguageHints = _NO_HINTS) -> bool:
+    """Whether the request writes value: as a candidate phrase or quote, or unquoted as written."""
+    normalized = " ".join(value.lower().split())
+    if not normalized:
+        return False
+    candidates = {" ".join(item.lower().split()) for item in (*quoted(request), *phrases(request, hints=hints))}
+    if normalized in candidates:
+        return True
+    # A title with command or stop words can still be written unquoted as one phrase.
+    unquoted = " ".join(mask_quoted(request, " ").lower().split())
+    pattern = r"(?<![\w])" + re.escape(normalized) + r"(?![\w])"
+    return re.search(pattern, unquoted) is not None
+
+
+def content_words(text: str, command_words: Iterable[str] = ()) -> set[str]:
+    """The words of text that are neither command words nor the app's own command words."""
+    drop = COMMAND_WORDS | set(command_words)
+    return {word for word in words(text) if word not in drop}

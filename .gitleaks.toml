@@ -1,0 +1,8 @@
+title = "musdk gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "The model manifest holds sha256 checksums keyed by file name, which the generic-api-key rule mistakes for secrets."
+paths = ['''src/musdk/models/manifest\.json''']

@@ -1,0 +1,23 @@
+{
+  "name": "table-smoke",
+  "app": "table",
+  "workdir": "runs/table-smoke",
+  "backend": "lexical",
+  "model": null,
+  "calibration": null,
+  "eval": {
+    "splits": {
+      "dev": "$MUSDK_DATA/table/requests.json"
+    },
+    "reasoning": false,
+    "search": false,
+    "known_cases": null,
+    "fuzzy_known_cases": false
+  },
+  "export": {
+    "files": [
+      "$MUSDK_DATA/table/requests.json"
+    ],
+    "out": "runs/table-smoke/decision_examples.jsonl"
+  }
+}

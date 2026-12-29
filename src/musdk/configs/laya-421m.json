@@ -1,0 +1,15 @@
+{
+  "name": "laya-421m",
+  "source": "fine-tuned on 1349 teacher decision examples, calibrated on the to-do dev set",
+  "temperatures": {
+    "capability": 2.0,
+    "tool": 0.75,
+    "argument": 1.0,
+    "done": 1.5
+  },
+  "thresholds": {
+    "add": 0.3,
+    "edit": 0.3,
+    "delete": 0.8
+  }
+}

@@ -1,0 +1,28 @@
+MuSDK™
+Copyright (C) 2026 Matt
+
+MuSDK™ is authored by Matt. The name MuSDK™ is used as an unregistered trademark.
+The MuSDK code is released under the GNU Affero General Public License, version 3 only (see
+LICENSE). Commercial licensing is available on request: contact the maintainer, GitHub
+@CassetteTapeCrackle, or open an issue at https://github.com/CassetteTapeCrackle/musdk/issues.
+All MuSDK code, bundled datasets and calibration configs are covered by the AGPL-3.0-only.
+
+Third-party and model licenses
+------------------------------
+- src/musdk/tools/laya_onnx/ is vendored from github.com/gqgs/laya-onnx and stays under the
+  Apache License 2.0 (see src/musdk/tools/laya_onnx/LICENSE).
+- Parts of src/musdk/runtime (agent loop, compiler, candidates, decision contract) and of
+  src/musdk/backends/lexical.py are adapted from SystemOneAgents
+  (github.com/eltzanis/SystemOneAgents), licensed under the Apache License 2.0
+  (see licenses/Apache-2.0.txt). Each adapted file names its source in its docstring.
+- src/musdk/backends/bekko_onnx.py follows github.com/hotchpotch/bekko-system-one, MIT License,
+  Copyright (c) 2026 Yuichi Tateno. The MIT permission notice applies to that part:
+  Permission is hereby granted, free of charge, to any person obtaining a copy of the software and
+  associated documentation files, to deal in the software without restriction, including without
+  limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the software, subject to the above copyright notice and this permission notice being
+  included in all copies or substantial portions of the software. THE SOFTWARE IS PROVIDED "AS IS",
+  WITHOUT WARRANTY OF ANY KIND.
+- Model weights are not part of this repository and keep their own licenses:
+  Crivo is CC-BY-NC-4.0 (non-commercial use only), Laya's base model is Apache-2.0.
+  The AGPL applies to the MuSDK code, not to model weights you download or train.

@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "name": "crivo-68m-v2-onnx-int8",
+      "family": "crivo",
+      "backend": "crivo-onnx",
+      "description": "Crivo 68M fine-tuned for the to-do app, weight-only int8 ONNX",
+      "license": "CC-BY-NC-4.0",
+      "license_note": "Non-commercial use only (CC-BY-NC-4.0).",
+      "calibration": "crivo-68m-v2.json",
+      "status": "published",
+      "archive": {
+        "name": "crivo-68m-v2-onnx-int8.tar.gz",
+        "size": 142488740,
+        "sha256": "4ee37f5592768ef1f0f270f4b10db02a13993c0ec9e4ab5841dde478a2309b2c",
+        "url": "https://github.com/CassetteTapeCrackle/musdk/releases/download/v0.1.0a1/crivo-68m-v2-onnx-int8.tar.gz"
+      },
+      "files": {
+        "config.json": "37df80151ef5e02c8d697399bfd93722be28977f5763251474548558c981a631",
+        "model.onnx": "97d21ab3a5f080cbea9899dc21211fcfbe1b5dc935cbe0bdafe41fa33242c67a",
+        "model.onnx.data": "870dacf1f695017e23980c2c9c4400e4f8bbfe2cf236c35906b779ba25ce7e71",
+        "tokenizer.json": "edeac9e7b2f170022cefd1c7b396ebca3ac9c57f2f93604844cb7fb16b1a71ca",
+        "tokenizer_config.json": "5907f8c83c2f11d3e00bb5eda5d5e0c0046db901e4dbf0ab3060a08cbfe2b0f3"
+      }
+    },
+    {
+      "name": "laya-v2-pruned2-onnx-int8",
+      "family": "laya",
+      "backend": "laya-onnx",
+      "description": "Laya (ModernBERT-large) fine-tuned for the to-do app, pruned, weight-only int8 ONNX",
+      "license": "Apache-2.0",
+      "license_note": "Laya base model license: Apache-2.0.",
+      "calibration": "laya-v2.json",
+      "status": "published",
+      "archive": {
+        "name": "laya-v2-pruned2-onnx-int8.tar.gz",
+        "size": 437347958,
+        "sha256": "196e14f4af8a9f3200012bff918996299be16e226db4338fed3fe987bd27fcb8",
+        "url": "https://github.com/CassetteTapeCrackle/musdk/releases/download/v0.1.0a1/laya-v2-pruned2-onnx-int8.tar.gz"
+      },
+      "files": {
+        "model.onnx": "efe119a17d665924137a87616ee644a31b9d16186034f5bb4f4f625739218ce9",
+        "model.onnx.data": "6c352c366a4d9a6febd50aebb19358da9737bb39a98b5bb1ab99c3715e69e532",
+        "rl_agent_config.json": "da73479eb69b2cb498955802e049d3c40bc3e641fcfef32d415fa17b07d80d14",
+        "tokenizer/tokenizer.json": "0b3214f8efe1327290428b84e5d344ff3f2442686c1b89fb7b42c13a79ce6779",
+        "tokenizer/tokenizer_config.json": "08d4cf3ac4dca381759441b85b91a6d40e688471dcd33d15d6649eb0a9a854d1"
+      }
+    }
+  ]
+}

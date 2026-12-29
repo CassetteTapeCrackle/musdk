@@ -1,0 +1,173 @@
+{
+  "reference_date": "2026-12-28",
+  "requests": [
+    {
+      "id": "table-001",
+      "request": "rename column role to \"title\"",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "rename_column", "args": {"old": "role", "new": "title"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename an existing column using a quoted new name."
+    },
+    {
+      "id": "table-002",
+      "request": "set row 2 city to \"Marseille\"",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "set_cell", "args": {"row": 2, "column": "city", "value": "Marseille"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Set a cell in row 2 using its id and column name."
+    },
+    {
+      "id": "table-003",
+      "request": "move row 3 before row 1",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "move_row", "args": {"row": 3, "before_row": 1}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Move an existing row before another existing row."
+    },
+    {
+      "id": "table-004",
+      "request": "delete row 2",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "delete_row", "args": {"row": 2}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Delete an existing row by id."
+    },
+    {
+      "id": "table-005",
+      "request": "sort rows by city",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "sort_rows", "args": {"column": "city"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Sort rows ascending by an existing column."
+    },
+    {
+      "id": "table-006",
+      "request": "add a new row for \"Dora\"",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "add_row", "args": {"value": "Dora"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add a row whose first column cell is a quoted value."
+    },
+    {
+      "id": "table-007",
+      "request": "move row 2 to the end",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "move_row", "args": {"row": 2}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Move a row to the end, leaving optional before_row unset."
+    },
+    {
+      "id": "table-008",
+      "request": "rename column city to \"location\"",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "rename_column", "args": {"old": "city", "new": "location"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename the city column."
+    },
+    {
+      "id": "table-009",
+      "request": "move row 3 before row 1 and set row 2 city to \"Marseille\"",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "move_row", "args": {"row": 3, "before_row": 1}},
+        {"tool": "set_cell", "args": {"row": 2, "column": "city", "value": "Marseille"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Two edits in one request on row ids that both exist in the starting state."
+    },
+    {
+      "id": "table-010",
+      "request": "delete row 3 and add a new row for \"Dora\"",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "delete_row", "args": {"row": 3}},
+        {"tool": "add_row", "args": {"value": "Dora"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Delete an existing row then append a new one."
+    },
+    {
+      "id": "table-011",
+      "request": "set row 1 city",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "set_cell",
+        "args": {"row": 1, "column": "city"}
+      },
+      "expected_ask_for": ["value"],
+      "notes": "The target cell is named but its new value is missing."
+    },
+    {
+      "id": "table-012",
+      "request": "add a new row",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "add_row",
+        "args": {}
+      },
+      "expected_ask_for": ["value"],
+      "notes": "The tool is clear but the first column value is missing."
+    },
+    {
+      "id": "table-013",
+      "request": "merge this table with another spreadsheet",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Merging tables is outside the connector tools."
+    },
+    {
+      "id": "table-014",
+      "request": "make a pie chart from the table",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Charting is outside the connector tools."
+    }
+  ]
+}

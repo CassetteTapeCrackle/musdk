@@ -1,0 +1,6 @@
+{
+  "name": "crivo-17m-v2",
+  "source": "fine-tuned on 1779 decision examples from 440 teacher requests, calibrated on the to-do dev set",
+  "temperatures": {"capability": 0.5, "tool": 1.25, "argument": 1.5, "done": 1.75},
+  "thresholds": {"add": 0.5, "edit": 0.3, "delete": 0.8}
+}

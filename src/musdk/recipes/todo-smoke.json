@@ -1,0 +1,22 @@
+{
+  "name": "todo-smoke",
+  "app": "todo",
+  "workdir": "runs/todo-smoke",
+  "backend": "lexical",
+  "model": null,
+  "calibration": null,
+  "eval": {
+    "splits": {
+      "dev": "$MUSDK_DATA/todo/dev/requests.json",
+      "stress": "$MUSDK_DATA/todo/stress/requests.json"
+    },
+    "reasoning": false,
+    "search": false,
+    "known_cases": null,
+    "fuzzy_known_cases": false
+  },
+  "export": {
+    "files": ["$MUSDK_DATA/todo/dev/requests.json"],
+    "out": "runs/todo-smoke/decision_examples.jsonl"
+  }
+}

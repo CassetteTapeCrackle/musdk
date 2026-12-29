@@ -1,0 +1,62 @@
+# MuSDK™ examples
+
+Everything here is installed with the package. `musdk resources examples` prints this folder.
+
+    DATA="$(musdk resources data)"
+    EXAMPLES="$(musdk resources examples)"
+    RECIPES="$(musdk resources recipes)"
+
+## Lexical demos (no model, no download)
+
+    musdk serve --app todo --lexical           # needs: pip install "musdk-ai[demo]"
+    musdk serve --app table --lexical
+    musdk serve --app todo --lexical --session-file my-session.json   # keeps the chat across restarts
+
+The chat shows what the agent did, asks for a missing value, and asks you to confirm or cancel a
+risky call. Open http://127.0.0.1:7860.
+
+## Notes app (a third app, as a plugin)
+
+`notes_app/` is a complete app: connector, hooks, hints and a labelled dataset. It registers itself
+when its module is named in `MUSDK_APPS`:
+
+    export MUSDK_APPS=musdk.examples.notes_app.app
+    musdk check --app notes --file "$EXAMPLES/notes_app/data/requests.json" --lexical
+    musdk serve --app notes --lexical
+
+Copy `notes_app/app.py` as the starting point for your own app and put it on `PYTHONPATH`.
+
+## Recipes
+
+    musdk pipeline --recipe "$RECIPES/todo-smoke.json" --only check,eval
+    musdk pipeline --recipe "$RECIPES/table-smoke.json" --only check,eval
+    musdk pipeline --recipe "$RECIPES/todo-smoke.json" --dry-run      # print every command
+
+Each run writes `runs/<name>/provenance.json` in the current directory.
+
+## Known cases
+
+`known_cases/todo.json` and `known_cases/table.json` show the known-case file format. They are
+built from the dev sets, so never score the dev sets with them. See `known_cases/README.md`.
+
+## Model demos (Laya and Crivo ONNX)
+
+Model weights are not in the wheel. Install the `model` extra, then fetch an artifact. Once the
+release assets are published this downloads from GitHub Releases. Before that, or offline, pass the
+archive you were given with `--from`:
+
+    pip install "musdk-ai[model,demo]"
+    musdk models list
+    musdk models fetch laya-v2-pruned2-onnx-int8
+    musdk models fetch laya-v2-pruned2-onnx-int8 --from /path/to/laya-v2-pruned2-onnx-int8.tar.gz   # offline
+    musdk doctor --model laya-v2-pruned2-onnx-int8 --verify
+
+    musdk eval --app todo --file "$DATA/todo/dev/requests.json" --backend laya-onnx \
+      --model "$(musdk models path laya-v2-pruned2-onnx-int8)" \
+      --calibration "$(musdk resources configs)/laya-v2.json" --reasoning
+    musdk serve --backend laya-onnx --model "$(musdk models path laya-v2-pruned2-onnx-int8)" \
+      --calibration "$(musdk resources configs)/laya-v2.json"
+
+For Crivo, use `crivo-68m-v2-onnx-int8`, `--backend crivo-onnx` and `crivo-68m-v2.json`. Crivo weights
+are CC-BY-NC-4.0 (non-commercial). The calibration configs belong to the models they were fitted
+on. See `docs/models.md` in the repository for the manifest and licenses.

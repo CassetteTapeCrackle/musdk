@@ -1,0 +1,209 @@
+{
+  "reference_date": "2026-12-28",
+  "requests": [
+    {
+      "id": "notes-001",
+      "request": "pin note 1",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "pin_note",
+          "args": {
+            "note": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Pin an unpinned note by id."
+    },
+    {
+      "id": "notes-002",
+      "request": "unpin note 2",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "unpin_note",
+          "args": {
+            "note": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Unpin the pinned note by id."
+    },
+    {
+      "id": "notes-003",
+      "request": "delete note 1",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_note",
+          "args": {
+            "note": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Delete a note by id."
+    },
+    {
+      "id": "notes-004",
+      "request": "add a note \"water the plants\"",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_note",
+          "args": {
+            "text": "water the plants"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add a note with quoted text."
+    },
+    {
+      "id": "notes-005",
+      "request": "delete note 2",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_note",
+          "args": {
+            "note": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Delete the pinned note by id."
+    },
+    {
+      "id": "notes-006",
+      "request": "pin note 1 and unpin note 2",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "pin_note",
+          "args": {
+            "note": 1
+          }
+        },
+        {
+          "tool": "unpin_note",
+          "args": {
+            "note": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Two edits to different notes."
+    },
+    {
+      "id": "notes-007",
+      "request": "delete note 1 and add a note \"water the plants\"",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_note",
+          "args": {
+            "note": 1
+          }
+        },
+        {
+          "tool": "add_note",
+          "args": {
+            "text": "water the plants"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "A delete then an add."
+    },
+    {
+      "id": "notes-008",
+      "request": "add a note \"pay the rent\" and pin note 1",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_note",
+          "args": {
+            "text": "pay the rent"
+          }
+        },
+        {
+          "tool": "pin_note",
+          "args": {
+            "note": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "An add then an edit."
+    },
+    {
+      "id": "notes-009",
+      "request": "add a new note",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "add_note",
+        "args": {}
+      },
+      "expected_ask_for": [
+        "text"
+      ],
+      "notes": "The text of the note is missing."
+    },
+    {
+      "id": "notes-010",
+      "request": "pin a note",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "pin_note",
+        "args": {}
+      },
+      "expected_ask_for": [
+        "note"
+      ],
+      "notes": "Which note to pin is missing."
+    },
+    {
+      "id": "notes-011",
+      "request": "email note 1 to my sister",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "The app has no way to send a note."
+    },
+    {
+      "id": "notes-012",
+      "request": "translate my notes into French",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "The app has no translation tool."
+    }
+  ]
+}

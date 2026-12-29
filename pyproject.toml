@@ -1,0 +1,68 @@
+[project]
+name = "musdk-ai"
+version = "0.1.0a1"
+description = "Typed decisions for any app: a tiny model answers typed questions with calibrated probabilities, plain code runs the loop."
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Matt" }]
+requires-python = ">=3.11"
+dependencies = []
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+
+[project.urls]
+Homepage = "https://github.com/CassetteTapeCrackle/musdk"
+Source = "https://github.com/CassetteTapeCrackle/musdk"
+Issues = "https://github.com/CassetteTapeCrackle/musdk/issues"
+Changelog = "https://github.com/CassetteTapeCrackle/musdk/blob/main/CHANGELOG.md"
+
+[project.scripts]
+musdk = "musdk.cli:main"
+
+[project.optional-dependencies]
+# Run a model artifact (Laya, Crivo, Bekko ONNX backends).
+model = [
+    "numpy>=2.4.6",
+    "onnxruntime>=1.32.0",
+    "tokenizers>=0.20,<1",
+]
+# Build ONNX artifacts from a fine-tuned checkpoint (musdk build-onnx).
+onnx = [
+    "numpy>=2.4.6",
+    "onnx>=1.16",
+    "safetensors>=0.4",
+    "torch>=2.4",
+    "transformers>=4.48",
+]
+# The local chat demo (musdk serve).
+demo = [
+    "gradio>=6,<7",
+]
+
+[dependency-groups]
+dev = ["pytest", "ruff", "build"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/musdk"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/musdk", "tests", "docs", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE", "NOTICE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["wheel: builds and installs the wheel in a clean virtual environment (slow)"]
+
+[tool.ruff]
+src = ["src", "tests"]
+line-length = 110
+extend-exclude = ["src/musdk/tools/laya_onnx"]

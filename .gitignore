@@ -1,0 +1,36 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Model weights, checkpoints and training runs
+/checkpoints/
+/runs/
+wandb/
+*.safetensors
+*.bin
+*.gguf
+*.onnx
+*.pt
+*.pth
+
+# Local
+.DS_Store
+.env
+.handoff/
+
+# Downloaded decision models
+/models/
+
+# Generated teacher training data
+/data/train/
+
+# Worktrees, build output and local tooling
+.worktrees/
+.vite/
+dist/
+build/
+*.egg-info/
+.musdk-cache/

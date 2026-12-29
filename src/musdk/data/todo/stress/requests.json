@@ -1,0 +1,431 @@
+{
+  "reference_date": "2026-12-28",
+  "description": "Out-of-format diagnostic stress slice. Never merge into dev or held-out. Each record carries a slice label; ambiguous or unsupported requests are labelled conservatively (ask when a required value is missing, or the supported reading when a date has several).",
+  "slices": {
+    "lowercase_fragment": "lowercase and chat-style fragments with little punctuation",
+    "implicit_multi_step": "context-first sentences and implied steps without step numbers",
+    "pronoun_reference": "pronouns or references across clauses",
+    "stopword_title": "titles that contain stop words or action words",
+    "date_wording": "unusual or unsupported date phrasing; labels stay conservative",
+    "duplicate_reference": "duplicate titles and task references by position or description",
+    "extra_context": "extra context, indirect phrasing and out-of-app requests"
+  },
+  "requests": [
+    {
+      "id": "stress-001",
+      "slice": "lowercase_fragment",
+      "request": "buy bread",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "add_task", "args": {"title": "buy bread"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Lowercase fragment with no due date; title is an unquoted phrase from the request"
+    },
+    {
+      "id": "stress-002",
+      "slice": "lowercase_fragment",
+      "request": "tick off buy milk",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "complete_task", "args": {"task": 1}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Lowercase completion fragment"
+    },
+    {
+      "id": "stress-003",
+      "slice": "lowercase_fragment",
+      "request": "reopen pay rent",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "reopen_task", "args": {"task": 3}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Lowercase reopen fragment on a done task"
+    },
+    {
+      "id": "stress-004",
+      "slice": "lowercase_fragment",
+      "request": "get rid of book a haircut",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "delete_task", "args": {"task": 4}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Informal lowercase delete without punctuation"
+    },
+    {
+      "id": "stress-005",
+      "slice": "implicit_multi_step",
+      "request": "buy milk is done now tick it off",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "complete_task", "args": {"task": 1}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Context-first phrasing with no punctuation"
+    },
+    {
+      "id": "stress-006",
+      "slice": "implicit_multi_step",
+      "request": "reopen pay rent and rename it to 'december rent'",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "reopen_task", "args": {"task": 3}},
+        {"tool": "rename_task", "args": {"task": 3, "title": "december rent"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Implicit reopen then rename the same task; pronoun it"
+    },
+    {
+      "id": "stress-007",
+      "slice": "implicit_multi_step",
+      "request": "book a haircut is sorted, tick it off and delete call the dentist",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "complete_task", "args": {"task": 4}},
+        {"tool": "delete_task", "args": {"task": 2}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Context-first clause followed by a second action"
+    },
+    {
+      "id": "stress-008",
+      "slice": "implicit_multi_step",
+      "request": "buy milk needs more time, push it to jan 6 and mark call the dentist done",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "set_due_date", "args": {"task": 1, "due": "2027-01-06"}},
+        {"tool": "complete_task", "args": {"task": 2}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Implicit reschedule plus completion; pronoun it"
+    },
+    {
+      "id": "stress-009",
+      "slice": "implicit_multi_step",
+      "request": "add 'take out bins' due tomorrow and clear the due date on call the dentist",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "add_task", "args": {"title": "take out bins", "due": "2026-12-29"}},
+        {"tool": "clear_due_date", "args": {"task": 2}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Two implied steps in one sentence"
+    },
+    {
+      "id": "stress-010",
+      "slice": "pronoun_reference",
+      "request": "book a haircut, rename it to 'trim' and set it due 2027-02-04",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "rename_task", "args": {"task": 4, "title": "trim"}},
+        {"tool": "set_due_date", "args": {"task": 4, "due": "2027-02-04"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Two later clauses refer back to book a haircut with it"
+    },
+    {
+      "id": "stress-011",
+      "slice": "pronoun_reference",
+      "request": "buy milk is done, rename it to 'milk bought' and clear its due date",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "complete_task", "args": {"task": 1}},
+        {"tool": "rename_task", "args": {"task": 1, "title": "milk bought"}},
+        {"tool": "clear_due_date", "args": {"task": 1}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Pronoun it and possessive its across three clauses on one task"
+    },
+    {
+      "id": "stress-012",
+      "slice": "pronoun_reference",
+      "request": "tick off buy milk then reopen it",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "complete_task", "args": {"task": 1}},
+        {"tool": "reopen_task", "args": {"task": 1}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Second clause acts on the task just changed, so replay stays valid"
+    },
+    {
+      "id": "stress-013",
+      "slice": "pronoun_reference",
+      "request": "reopen pay rent and rename it",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {"tool": "rename_task", "args": {"task": 3}},
+      "expected_ask_for": ["title"],
+      "notes": "Pronoun refers to pay rent; new title is missing, so ask conservatively"
+    },
+    {
+      "id": "stress-014",
+      "slice": "stopword_title",
+      "request": "add 'call the bank' for tomorrow",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "add_task", "args": {"title": "call the bank", "due": "2026-12-29"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Quoted title contains a stop word and an action word"
+    },
+    {
+      "id": "stress-015",
+      "slice": "stopword_title",
+      "request": "add 'book a haircut' on friday",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "add_task", "args": {"title": "book a haircut", "due": "2027-01-01"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Title is also an existing task; action word book must stay in the title"
+    },
+    {
+      "id": "stress-016",
+      "slice": "stopword_title",
+      "request": "rename call the dentist to 'call the bank'",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "rename_task", "args": {"task": 2, "title": "call the bank"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Both old and new titles contain stop words or action words"
+    },
+    {
+      "id": "stress-017",
+      "slice": "stopword_title",
+      "request": "add 'do the dishes' and add 'book the room'",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "add_task", "args": {"title": "do the dishes"}},
+        {"tool": "add_task", "args": {"title": "book the room"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Two adds with titles full of stop words"
+    },
+    {
+      "id": "stress-018",
+      "slice": "date_wording",
+      "request": "set buy milk due next friday",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "set_due_date", "args": {"task": 1, "due": "2027-01-01"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "next friday has two candidates; label the coming friday conservatively"
+    },
+    {
+      "id": "stress-019",
+      "slice": "date_wording",
+      "request": "add 'dentist checkup' due in ten days",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "add_task", "args": {"title": "dentist checkup", "due": "2027-01-07"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Small number word in a relative duration, supported by date_candidates"
+    },
+    {
+      "id": "stress-020",
+      "slice": "date_wording",
+      "request": "set call the dentist due end of the month",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {"tool": "set_due_date", "args": {"task": 2}},
+      "expected_ask_for": ["due"],
+      "notes": "Unsupported date phrase gives no date candidate, so ask for the due date"
+    },
+    {
+      "id": "stress-021",
+      "slice": "date_wording",
+      "request": "add 'renew passport' due next weekend",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "add_task", "args": {"title": "renew passport"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Unsupported optional due phrase is left out rather than invented"
+    },
+    {
+      "id": "stress-022",
+      "slice": "date_wording",
+      "request": "set call the dentist due 03/04",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "set_due_date", "args": {"task": 2, "due": "2027-03-04"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Ambiguous slash date has two candidates; label one supported reading conservatively"
+    },
+    {
+      "id": "stress-023",
+      "slice": "duplicate_reference",
+      "request": "add 'buy milk'",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "add_task", "args": {"title": "buy milk"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Adds a second task with an existing title"
+    },
+    {
+      "id": "stress-024",
+      "slice": "duplicate_reference",
+      "request": "rename buy milk to 'pay rent'",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "rename_task", "args": {"task": 1, "title": "pay rent"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename creates a duplicate title with pay rent"
+    },
+    {
+      "id": "stress-025",
+      "slice": "duplicate_reference",
+      "request": "complete the task due january 5",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "complete_task", "args": {"task": 2}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Task selected by description (due date) rather than title"
+    },
+    {
+      "id": "stress-026",
+      "slice": "duplicate_reference",
+      "request": "delete the first task",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "delete_task", "args": {"task": 1}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Task selected by position"
+    },
+    {
+      "id": "stress-027",
+      "slice": "duplicate_reference",
+      "request": "tick off the duplicate",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {"tool": "complete_task", "args": {}},
+      "expected_ask_for": ["task"],
+      "notes": "No duplicate exists in STARTING_STATE and which task is meant is ambiguous; ask conservatively"
+    },
+    {
+      "id": "stress-028",
+      "slice": "extra_context",
+      "request": "I need to buy stamps before I leave, add it with no due date",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "add_task", "args": {"title": "buy stamps"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Indirect I need to phrasing with extra context"
+    },
+    {
+      "id": "stress-029",
+      "slice": "extra_context",
+      "request": "hey could you please mark call the dentist as done, I've already been",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "complete_task", "args": {"task": 2}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Polite chat wording with trailing justification"
+    },
+    {
+      "id": "stress-030",
+      "slice": "extra_context",
+      "request": "my landlord needs the rent, so reopen pay rent and set it due tomorrow",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {"tool": "reopen_task", "args": {"task": 3}},
+        {"tool": "set_due_date", "args": {"task": 3, "due": "2026-12-29"}}
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Leading context sentence, then two actions linked by it"
+    },
+    {
+      "id": "stress-031",
+      "slice": "extra_context",
+      "request": "can you email my boss that I am sick today",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Email is outside the to-do app; polite question form"
+    },
+    {
+      "id": "stress-032",
+      "slice": "extra_context",
+      "request": "text my sister happy birthday",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Texting is outside the to-do app; lowercase fragment"
+    }
+  ]
+}

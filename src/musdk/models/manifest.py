@@ -1,0 +1,177 @@
+"""The model manifest and the user cache: what musdk can download, and how a download is verified.
+
+``manifest.json`` lists the model artifacts musdk knows about. Each entry names the artifact
+archive (size, sha256 and a download URL, or null while nothing is published) and every file the
+archive holds with its sha256. ``fetch`` downloads or copies the archive, checks it against the
+manifest, extracts it into the cache and verifies the layout and every file before the model
+directory appears under its final name.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import tarfile
+import tempfile
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+from musdk.models.artifacts import CHECKSUM_FILE, artifact_checksums, missing_files, sha256_file
+from musdk.resources import PACKAGE_DIR, models_cache_dir
+
+MANIFEST_PATH = PACKAGE_DIR / "models" / "manifest.json"
+_CHUNK_BYTES = 1 << 20
+
+
+class ModelFetchError(ValueError):
+    """A model could not be fetched or did not match its manifest entry."""
+
+
+@dataclass(frozen=True)
+class ModelEntry:
+    name: str
+    family: str
+    backend: str
+    description: str
+    license: str
+    license_note: str
+    calibration: str | None
+    status: str
+    archive_name: str
+    archive_size: int
+    archive_sha256: str
+    url: str | None
+    files: dict[str, str]
+
+    @property
+    def size(self) -> int:
+        return self.archive_size
+
+
+def _entry(raw: dict[str, object]) -> ModelEntry:
+    archive = raw["archive"]
+    assert isinstance(archive, dict)
+    return ModelEntry(
+        name=str(raw["name"]), family=str(raw["family"]), backend=str(raw["backend"]),
+        description=str(raw["description"]), license=str(raw["license"]),
+        license_note=str(raw.get("license_note", "")), calibration=raw.get("calibration"),  # type: ignore[arg-type]
+        status=str(raw["status"]), archive_name=str(archive["name"]), archive_size=int(archive["size"]),
+        archive_sha256=str(archive["sha256"]), url=archive.get("url"), files=dict(raw["files"]),  # type: ignore[arg-type]
+    )
+
+
+def load_manifest(path: Path | None = None) -> dict[str, ModelEntry]:
+    raw = json.loads((path or MANIFEST_PATH).read_text(encoding="utf-8"))
+    return {entry.name: entry for entry in map(_entry, raw["models"])}
+
+
+def get_entry(name: str) -> ModelEntry:
+    manifest = load_manifest()
+    if name not in manifest:
+        raise ModelFetchError(f"unknown model {name!r}; choose from {', '.join(manifest) or 'no models'}")
+    return manifest[name]
+
+
+def model_dir(name: str) -> Path:
+    return models_cache_dir() / name
+
+
+def is_installed(name: str) -> bool:
+    return (model_dir(name) / CHECKSUM_FILE).is_file()
+
+
+def verify_files(root: Path, entry: ModelEntry) -> list[str]:
+    """Problems with an extracted model directory: layout files, then every manifest checksum."""
+    problems = [f"missing {name}" for name in missing_files(root, entry.backend)]
+    actual = artifact_checksums(root)
+    problems += [f"missing file {name}" for name in sorted(set(entry.files) - set(actual))]
+    problems += [f"unlisted file {name}" for name in sorted(set(actual) - set(entry.files) - {CHECKSUM_FILE})]
+    problems += [f"checksum mismatch {name}" for name in sorted(set(entry.files) & set(actual))
+                 if entry.files[name] != actual[name]]
+    return problems
+
+
+def _download(source: str, target: Path) -> str:
+    """Copy a local archive or stream a URL into target and return its sha256."""
+    digest = hashlib.sha256()
+    if source.startswith(("http://", "https://")):
+        try:
+            opener = urllib.request.urlopen(source)
+        except urllib.error.URLError as error:
+            raise ModelFetchError(f"could not download {source}: {error}; if you have the archive, pass --from") from error
+    else:
+        opener = Path(source).expanduser().open("rb")
+    with opener as incoming, target.open("wb") as outgoing:
+        while chunk := incoming.read(_CHUNK_BYTES):
+            digest.update(chunk)
+            outgoing.write(chunk)
+    return digest.hexdigest()
+
+
+def _extract(archive: Path, into: Path) -> None:
+    """Extract a tar.gz, refusing links, absolute paths and paths that leave the directory."""
+    root = into.resolve()
+    with tarfile.open(archive, "r:gz") as bundle:
+        for member in bundle.getmembers():
+            target = (root / member.name).resolve()
+            if not (member.isfile() or member.isdir()) or not target.is_relative_to(root):
+                raise ModelFetchError(f"unsafe archive member {member.name!r}")
+        for member in bundle.getmembers():
+            if member.isfile():
+                target = root / member.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.extractfile(member) as source, target.open("wb") as outgoing:  # type: ignore[union-attr]
+                    shutil.copyfileobj(source, outgoing)
+
+
+def fetch(name: str, source: str | None = None, force: bool = False) -> Path:
+    """Install the named model into the cache from source (a path or URL) or the manifest URL."""
+    entry = get_entry(name)
+    destination = model_dir(name)
+    if destination.exists() and not force:
+        problems = verify_files(destination, entry)
+        if not problems:
+            return destination
+        raise ModelFetchError(f"{destination} exists but does not verify ({'; '.join(problems)}); use --force")
+    source = source or entry.url
+    if source is None:
+        raise ModelFetchError(
+            f"{name} has no download location yet (status: {entry.status}); pass --from ARCHIVE_PATH_OR_URL")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=f".{name}-") as work:
+        archive = Path(work) / entry.archive_name
+        digest = _download(source, archive)
+        if digest != entry.archive_sha256:
+            raise ModelFetchError(f"archive sha256 {digest} does not match the manifest for {name}")
+        staged = Path(work) / "model"
+        staged.mkdir()
+        _extract(archive, staged)
+        problems = verify_files(staged, entry)
+        if problems:
+            raise ModelFetchError(f"{name} failed verification: {'; '.join(problems)}")
+        (staged / CHECKSUM_FILE).write_text(json.dumps(entry.files, indent=2) + "\n", encoding="utf-8")
+        if destination.exists():
+            shutil.rmtree(destination)
+        staged.rename(destination)
+    return destination
+
+
+def pack(artifact_dir: Path, out_dir: Path) -> tuple[Path, str, int]:
+    """Write <name>.tar.gz of an artifact directory (junk files left out); return path, sha256, size."""
+    files = artifact_checksums(artifact_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    archive = out_dir / f"{artifact_dir.name}.tar.gz"
+    with tarfile.open(archive, "w:gz", compresslevel=6) as bundle:
+        for relative in files:
+            bundle.add(artifact_dir / relative, arcname=relative, filter=_clean_member)
+    return archive, sha256_file(archive), archive.stat().st_size
+
+
+def _clean_member(member: tarfile.TarInfo) -> tarfile.TarInfo:
+    member.uid = member.gid = 0
+    member.uname = member.gname = ""
+    member.mtime = 0
+    return member

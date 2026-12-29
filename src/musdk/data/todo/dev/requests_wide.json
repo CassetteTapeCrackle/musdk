@@ -1,0 +1,2542 @@
+{
+  "reference_date": "2026-12-28",
+  "requests": [
+    {
+      "id": "dev-001",
+      "request": "Add 'renew passport' to my list due tomorrow.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "renew passport",
+            "due": "2026-12-29"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add task with quoted title and relative due date"
+    },
+    {
+      "id": "dev-002",
+      "request": "Mark buy milk as done.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Complete open task by title"
+    },
+    {
+      "id": "dev-003",
+      "request": "What is the weather in Berlin tomorrow?",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Weather lookup is outside the to-do app"
+    },
+    {
+      "id": "dev-004",
+      "request": "Move buy milk to January 10.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 1,
+            "due": "2027-01-10"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Change due date with month and day"
+    },
+    {
+      "id": "dev-005",
+      "request": "Add a task",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "add_task",
+        "args": {}
+      },
+      "expected_ask_for": [
+        "title"
+      ],
+      "notes": "Add task with no title and no due date"
+    },
+    {
+      "id": "dev-006",
+      "request": "Add 'renew passport' due tomorrow, then mark buy milk done.",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "renew passport",
+            "due": "2026-12-29"
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add a new task then complete an existing one"
+    },
+    {
+      "id": "dev-007",
+      "request": "Rename buy milk to 'buy oat milk'.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 1,
+            "title": "buy oat milk"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename with quoted new title"
+    },
+    {
+      "id": "dev-008",
+      "request": "Delete buy milk.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Delete open task"
+    },
+    {
+      "id": "dev-009",
+      "request": "buy stamps today",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "buy stamps",
+            "due": "2026-12-28"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Lowercase quick add with today as due date"
+    },
+    {
+      "id": "dev-010",
+      "request": "Reopen pay rent.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "reopen_task",
+          "args": {
+            "task": 3
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Reopen a done task"
+    },
+    {
+      "id": "dev-011",
+      "request": "Book a flight to Lisbon for next friday.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Flight booking is outside the to-do app"
+    },
+    {
+      "id": "dev-012",
+      "request": "Clear the due date on buy milk.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Clear an existing due date"
+    },
+    {
+      "id": "dev-013",
+      "request": "Change call the dentist to 'dentist appointment'.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 2,
+            "title": "dentist appointment"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename task using quoted title"
+    },
+    {
+      "id": "dev-014",
+      "request": "Add a task due January 7.",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "add_task",
+        "args": {
+          "due": "2027-01-07"
+        }
+      },
+      "expected_ask_for": [
+        "title"
+      ],
+      "notes": "Missing title while due date is already known"
+    },
+    {
+      "id": "dev-015",
+      "request": "Rename book a haircut to haircut appointment and set it due this friday.",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 4,
+            "title": "haircut appointment"
+          }
+        },
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 4,
+            "due": "2027-01-01"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename an undated task then give it a due date"
+    },
+    {
+      "id": "dev-016",
+      "request": "call the dentist is done now, tick it off.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Casual completion message"
+    },
+    {
+      "id": "dev-017",
+      "request": "Add 'water the plants' by 2027-01-03.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "water the plants",
+            "due": "2027-01-03"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add task with ISO due date"
+    },
+    {
+      "id": "dev-018",
+      "request": "Change the due date of call the dentist to 2027-02-14.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 2,
+            "due": "2027-02-14"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Change due date with ISO date"
+    },
+    {
+      "id": "dev-019",
+      "request": "Remove the deadline from call the dentist.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Clear due date phrased as deadline"
+    },
+    {
+      "id": "dev-020",
+      "request": "Send an email to my landlord about the leak.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Sending email is outside the to-do app"
+    },
+    {
+      "id": "dev-021",
+      "request": "Rename call the dentist.",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "rename_task",
+        "args": {
+          "task": 2
+        }
+      },
+      "expected_ask_for": [
+        "title"
+      ],
+      "notes": "Task is known but the new title is missing"
+    },
+    {
+      "id": "dev-022",
+      "request": "Tick off call the dentist and delete book a haircut.",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        },
+        {
+          "tool": "delete_task",
+          "args": {
+            "task": 4
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Complete one task and delete another"
+    },
+    {
+      "id": "dev-023",
+      "request": "Get rid of book a haircut.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_task",
+          "args": {
+            "task": 4
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Delete task with informal wording"
+    },
+    {
+      "id": "dev-024",
+      "request": "Rename pay rent to 'pay rent for december'.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 3,
+            "title": "pay rent for december"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename a done task"
+    },
+    {
+      "id": "dev-025",
+      "request": "Tick off book a haircut.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 4
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Complete undated open task"
+    },
+    {
+      "id": "dev-026",
+      "request": "Set a due date for buy milk.",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "set_due_date",
+        "args": {
+          "task": 1
+        }
+      },
+      "expected_ask_for": [
+        "due"
+      ],
+      "notes": "Task is known but the due date is missing"
+    },
+    {
+      "id": "dev-027",
+      "request": "Set an alarm for 6:30 am tomorrow.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Alarms are outside the to-do app"
+    },
+    {
+      "id": "dev-028",
+      "request": "Add 'organize closet' with no due date.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "organize closet"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add task without a due date"
+    },
+    {
+      "id": "dev-029",
+      "request": "Actually pay rent is not done yet, mark it open again.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "reopen_task",
+          "args": {
+            "task": 3
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Reopen done task with conversational phrasing"
+    },
+    {
+      "id": "dev-030",
+      "request": "Reopen pay rent, rename it to 'pay rent for december', and set the due date to dec 31.",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "reopen_task",
+          "args": {
+            "task": 3
+          }
+        },
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 3,
+            "title": "pay rent for december"
+          }
+        },
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 3,
+            "due": "2026-12-31"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Three edits on the same done task"
+    },
+    {
+      "id": "dev-031",
+      "request": "Set the due date for book a haircut to 4 february.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 4,
+            "due": "2027-02-04"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Set due date on an undated task using day month"
+    },
+    {
+      "id": "dev-032",
+      "request": "buy milk doesn't need a due date anymore, clear it.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Clear due date with casual justification"
+    },
+    {
+      "id": "dev-033",
+      "request": "Delete pay rent, I already paid it.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_task",
+          "args": {
+            "task": 3
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Delete a done task"
+    },
+    {
+      "id": "dev-034",
+      "request": "Rename book a haircut to haircut appointment.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 4,
+            "title": "haircut appointment"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename using an unquoted title phrase"
+    },
+    {
+      "id": "dev-035",
+      "request": "Change the due date to 2027-01-12.",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "set_due_date",
+        "args": {
+          "due": "2027-01-12"
+        }
+      },
+      "expected_ask_for": [
+        "task"
+      ],
+      "notes": "Due date is known but which task is missing"
+    },
+    {
+      "id": "dev-036",
+      "request": "Order more coffee beans on Amazon.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Shopping orders are outside the to-do app"
+    },
+    {
+      "id": "dev-037",
+      "request": "Take the due date off buy milk and mark call the dentist done.",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 1
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Clear one due date and complete another task"
+    },
+    {
+      "id": "dev-038",
+      "request": "Add 'book train tickets' on January 15, 2027.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "book train tickets",
+            "due": "2027-01-15"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add task with month day and year"
+    },
+    {
+      "id": "dev-039",
+      "request": "buy milk is finished, mark it done.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Complete task with passive phrasing"
+    },
+    {
+      "id": "dev-040",
+      "request": "Set buy milk due in two weeks.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 1,
+            "due": "2027-01-11"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Relative duration date phrase"
+    },
+    {
+      "id": "dev-041",
+      "request": "Play some jazz on the speaker.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Music playback is outside the to-do app"
+    },
+    {
+      "id": "dev-042",
+      "request": "Remove the due date.",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "clear_due_date",
+        "args": {}
+      },
+      "expected_ask_for": [
+        "task"
+      ],
+      "notes": "Which task to clear is missing"
+    },
+    {
+      "id": "dev-043",
+      "request": "Add 'buy stamps' due January 5, complete book a haircut, and delete pay rent.",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "buy stamps",
+            "due": "2027-01-05"
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 4
+          }
+        },
+        {
+          "tool": "delete_task",
+          "args": {
+            "task": 3
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add, complete, and delete in one request"
+    },
+    {
+      "id": "dev-044",
+      "request": "Add 'organize garage'.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "organize garage"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add task with no due date and quoted title"
+    },
+    {
+      "id": "dev-045",
+      "request": "Set call the dentist due on 01/15.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 2,
+            "due": "2027-01-15"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Slash date without a year"
+    },
+    {
+      "id": "dev-046",
+      "request": "Delete a task.",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "delete_task",
+        "args": {}
+      },
+      "expected_ask_for": [
+        "task"
+      ],
+      "notes": "Which task to delete is missing"
+    },
+    {
+      "id": "dev-047",
+      "request": "Text Sam that I will be ten minutes late.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Sending a text is outside the to-do app"
+    },
+    {
+      "id": "dev-048",
+      "request": "Add 'fix bike tire' for day after tomorrow, clear the due date on buy milk, and set call the dentist due 2027-01-20.",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "fix bike tire",
+            "due": "2026-12-30"
+          }
+        },
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 1
+          }
+        },
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 2,
+            "due": "2027-01-20"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add a task, clear one due date, and set another"
+    },
+    {
+      "id": "dev-049",
+      "request": "Add pick up dry cleaning for dec 31.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "pick up dry cleaning",
+            "due": "2026-12-31"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add task with unquoted multiword title and month day"
+    },
+    {
+      "id": "dev-050",
+      "request": "Remind me to take my vitamins at 8 pm tonight.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Timed reminders are outside the to-do app"
+    },
+    {
+      "id": "devx01-01",
+      "request": "tick off buy milk",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "lowercase unpunctuated complete"
+    },
+    {
+      "id": "devx01-02",
+      "request": "call the dentist is sorted, mark it done",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "context first with pronoun"
+    },
+    {
+      "id": "devx01-03",
+      "request": "haven't paid rent yet, reopen it",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "reopen_task",
+          "args": {
+            "task": 3
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "reopen done task with pronoun"
+    },
+    {
+      "id": "devx01-04",
+      "request": "rename 'buy milk' to 'buy oat milk'",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 1,
+            "title": "buy oat milk"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "quoted new title"
+    },
+    {
+      "id": "devx01-05",
+      "request": "rename task 4 to trim beard",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 4,
+            "title": "trim beard"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "lowercase phrase title"
+    },
+    {
+      "id": "devx01-06",
+      "request": "push buy milk back to friday",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 1,
+            "due": "2027-01-01"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "weekday due date"
+    },
+    {
+      "id": "devx01-07",
+      "request": "set the dentist call for January 20",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 2,
+            "due": "2027-01-20"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "month day due date"
+    },
+    {
+      "id": "devx01-08",
+      "request": "remove the due date from buy milk",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "clear existing due date"
+    },
+    {
+      "id": "devx01-09",
+      "request": "delete the haircut task",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_task",
+          "args": {
+            "task": 4
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "delete by description"
+    },
+    {
+      "id": "devx01-10",
+      "request": "add 'water the plants' for the day after tomorrow",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "water the plants",
+            "due": "2026-12-30"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "add quoted task with relative due date"
+    },
+    {
+      "id": "devx01-11",
+      "request": "add buy stamps to my list",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "buy stamps"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "add task without due date"
+    },
+    {
+      "id": "devx01-12",
+      "request": "set the haircut task due on 15 January",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 4,
+            "due": "2027-01-15"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "day month due date"
+    },
+    {
+      "id": "devx01-13",
+      "request": "good news, I called the dentist. mark that done and reopen pay rent",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        },
+        {
+          "tool": "reopen_task",
+          "args": {
+            "task": 3
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "complete then reopen"
+    },
+    {
+      "id": "devx01-14",
+      "request": "add 'pick up dry cleaning' for tomorrow and tick off buy milk",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "pick up dry cleaning",
+            "due": "2026-12-29"
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "add with due date then complete"
+    },
+    {
+      "id": "devx01-15",
+      "request": "rename task 4 to 'schedule a trim', set it due 29/12 and mark it done",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 4,
+            "title": "schedule a trim"
+          }
+        },
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 4,
+            "due": "2026-12-29"
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 4
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "three calls on same task with slash date"
+    },
+    {
+      "id": "devx01-16",
+      "request": "I already went to the dentist, clear its due date and mark it done",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 2
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "context first with pronoun"
+    },
+    {
+      "id": "devx01-17",
+      "request": "add something to my list for the day after tomorrow",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "add_task",
+        "args": {
+          "due": "2026-12-30"
+        }
+      },
+      "expected_ask_for": [
+        "title"
+      ],
+      "notes": "due known, title missing"
+    },
+    {
+      "id": "devx01-18",
+      "request": "give the haircut task a new name",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "rename_task",
+        "args": {
+          "task": 4
+        }
+      },
+      "expected_ask_for": [
+        "title"
+      ],
+      "notes": "task known, new title missing"
+    },
+    {
+      "id": "devx01-19",
+      "request": "put a deadline on buy milk",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "set_due_date",
+        "args": {
+          "task": 1
+        }
+      },
+      "expected_ask_for": [
+        "due"
+      ],
+      "notes": "task known, due missing"
+    },
+    {
+      "id": "devx01-20",
+      "request": "set the due date to this friday",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "set_due_date",
+        "args": {
+          "due": "2027-01-01"
+        }
+      },
+      "expected_ask_for": [
+        "task"
+      ],
+      "notes": "due known, task missing"
+    },
+    {
+      "id": "devx01-21",
+      "request": "delete one of my open tasks",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "delete_task",
+        "args": {}
+      },
+      "expected_ask_for": [
+        "task"
+      ],
+      "notes": "delete without naming a task"
+    },
+    {
+      "id": "devx01-22",
+      "request": "Send an email to my landlord about the leaking tap.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "email outside app"
+    },
+    {
+      "id": "devx01-23",
+      "request": "Order a large pepperoni pizza for delivery tonight.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "food delivery outside app"
+    },
+    {
+      "id": "devx01-24",
+      "request": "What's the weather forecast for tomorrow?",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "weather question outside app"
+    },
+    {
+      "id": "devx01-25",
+      "request": "Play my workout playlist on Spotify.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "music playback outside app"
+    },
+    {
+      "id": "devx02-01",
+      "request": "Add \"pick up dry cleaning\" for tomorrow.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "pick up dry cleaning",
+            "due": "2026-12-29"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add with quoted title and tomorrow"
+    },
+    {
+      "id": "devx02-02",
+      "request": "add clean garage for Monday",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "clean garage",
+            "due": "2027-01-04"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Lowercase unpunctuated add with phrase title and weekday"
+    },
+    {
+      "id": "devx02-03",
+      "request": "Could you add \"renew passport\" in two weeks?",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "renew passport",
+            "due": "2027-01-11"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Add with relative weeks"
+    },
+    {
+      "id": "devx02-04",
+      "request": "buy milk is sorted, mark it done",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Context-first completion with pronoun"
+    },
+    {
+      "id": "devx02-05",
+      "request": "call the dentist is done tick it off",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Lowercase unpunctuated completion"
+    },
+    {
+      "id": "devx02-06",
+      "request": "I paid rent early, so put pay rent back on my list.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "reopen_task",
+          "args": {
+            "task": 3
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Context-first reopen"
+    },
+    {
+      "id": "devx02-07",
+      "request": "rename \"book a haircut\" to \"book a haircut appointment\"",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 4,
+            "title": "book a haircut appointment"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename with quoted title"
+    },
+    {
+      "id": "devx02-08",
+      "request": "Please change \"buy milk\" to \"buy oat milk\".",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 1,
+            "title": "buy oat milk"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename another task"
+    },
+    {
+      "id": "devx02-09",
+      "request": "push buy milk to Friday",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 1,
+            "due": "2027-01-01"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Set due date with weekday"
+    },
+    {
+      "id": "devx02-10",
+      "request": "Set the due date of book a haircut to January 20.",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 4,
+            "due": "2027-01-20"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Set due with month-day date"
+    },
+    {
+      "id": "devx02-11",
+      "request": "call the dentist no longer needs a deadline, drop its due date",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Clear due date with pronoun reference"
+    },
+    {
+      "id": "devx02-12",
+      "request": "delete book a haircut please",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_task",
+          "args": {
+            "task": 4
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Lowercase delete"
+    },
+    {
+      "id": "devx02-13",
+      "request": "tick off buy milk and add \"buy bread\" for tomorrow",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        },
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "buy bread",
+            "due": "2026-12-29"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Two calls: complete then add"
+    },
+    {
+      "id": "devx02-14",
+      "request": "rename \"book a haircut\" to \"book a haircut appointment\" and set it due 01/15/2027",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 4,
+            "title": "book a haircut appointment"
+          }
+        },
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 4,
+            "due": "2027-01-15"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Two calls: rename then set due with slash date"
+    },
+    {
+      "id": "devx02-15",
+      "request": "Since I paid the rent, reopen pay rent and mark book a haircut done.",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "reopen_task",
+          "args": {
+            "task": 3
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 4
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Two calls: reopen then complete"
+    },
+    {
+      "id": "devx02-16",
+      "request": "delete the haircut task, add \"book dentist checkup\" for the day after tomorrow and tick off buy milk",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_task",
+          "args": {
+            "task": 4
+          }
+        },
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "book dentist checkup",
+            "due": "2026-12-30"
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Three calls: delete, add, complete"
+    },
+    {
+      "id": "devx02-17",
+      "request": "add a task for tomorrow",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "add_task",
+        "args": {
+          "due": "2026-12-29"
+        }
+      },
+      "expected_ask_for": [
+        "title"
+      ],
+      "notes": "Add without a title"
+    },
+    {
+      "id": "devx02-19",
+      "request": "rename pay rent",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "rename_task",
+        "args": {
+          "task": 3
+        }
+      },
+      "expected_ask_for": [
+        "title"
+      ],
+      "notes": "Rename without a new title"
+    },
+    {
+      "id": "devx02-20",
+      "request": "set the due date to Friday",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "set_due_date",
+        "args": {
+          "due": "2027-01-01"
+        }
+      },
+      "expected_ask_for": [
+        "task"
+      ],
+      "notes": "Set due without a task"
+    },
+    {
+      "id": "devx02-21",
+      "request": "mark it as done",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "complete_task",
+        "args": {}
+      },
+      "expected_ask_for": [
+        "task"
+      ],
+      "notes": "Complete with unresolved pronoun"
+    },
+    {
+      "id": "devx02-22",
+      "request": "Send an email to my landlord about the leaking sink.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Email is outside the to-do app"
+    },
+    {
+      "id": "devx02-23",
+      "request": "what is the weather in Paris this weekend?",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Weather lookup is outside the app"
+    },
+    {
+      "id": "devx02-24",
+      "request": "Order a large pepperoni pizza for delivery.",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Food ordering is outside the app"
+    },
+    {
+      "id": "devx02-25",
+      "request": "turn off the bedroom lights",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Smart home control is outside the app"
+    },
+    {
+      "id": "devx03-01",
+      "request": "buy milk is finished, tick it off",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-02",
+      "request": "can you mark the haircut task as done? it's finally booked",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 4
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-03",
+      "request": "reopen pay rent, i marked it done too early",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "reopen_task",
+          "args": {
+            "task": 3
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-04",
+      "request": "rename \"call the dentist\" to \"call the orthodontist\"",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 2,
+            "title": "call the orthodontist"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-05",
+      "request": "change \"buy milk\" to \"buy oat milk\"",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 1,
+            "title": "buy oat milk"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-06",
+      "request": "push buy milk to tomorrow",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 1,
+            "due": "2026-12-29"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-07",
+      "request": "book a haircut should be done by 6 January",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 4,
+            "due": "2027-01-06"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-08",
+      "request": "remove the due date from call the dentist",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-09",
+      "request": "add \"renew passport\" by 2027-01-02",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "renew passport",
+            "due": "2027-01-02"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-10",
+      "request": "add \"water the plants\" for the day after tomorrow",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "water the plants",
+            "due": "2026-12-30"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-11",
+      "request": "put \"stretch for ten minutes\" on my list",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "stretch for ten minutes"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-12",
+      "request": "delete \"call the dentist\" from my list",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_task",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-13",
+      "request": "buy milk and call the dentist are both done now",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-14",
+      "request": "rename \"book a haircut\" to \"book a dentist appointment\" and set its due date to this friday",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 4,
+            "title": "book a dentist appointment"
+          }
+        },
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 4,
+            "due": "2027-01-01"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-15",
+      "request": "clear the due date on buy milk and tick it off",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 1
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-16",
+      "request": "add \"water the plants\" due in 3 days and \"clean the oven\" due 15/01, and mark buy milk done",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "water the plants",
+            "due": "2026-12-31"
+          }
+        },
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "clean the oven",
+            "due": "2027-01-15"
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-17",
+      "request": "i finished the thing on my list, mark it done",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "complete_task",
+        "args": {}
+      },
+      "expected_ask_for": [
+        "task"
+      ]
+    },
+    {
+      "id": "devx03-18",
+      "request": "rename something on my list to \"go to the gym\"",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "rename_task",
+        "args": {
+          "title": "go to the gym"
+        }
+      },
+      "expected_ask_for": [
+        "task"
+      ]
+    },
+    {
+      "id": "devx03-19",
+      "request": "change the title of \"book a haircut\"",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "rename_task",
+        "args": {
+          "task": 4
+        }
+      },
+      "expected_ask_for": [
+        "title"
+      ]
+    },
+    {
+      "id": "devx03-20",
+      "request": "set a due date for \"buy milk\"",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "set_due_date",
+        "args": {
+          "task": 1
+        }
+      },
+      "expected_ask_for": [
+        "due"
+      ]
+    },
+    {
+      "id": "devx03-21",
+      "request": "add a task due January 5",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "add_task",
+        "args": {
+          "due": "2027-01-05"
+        }
+      },
+      "expected_ask_for": [
+        "title"
+      ]
+    },
+    {
+      "id": "devx03-22",
+      "request": "send an email to my landlord about the broken heater",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-23",
+      "request": "order a taxi to the airport for 6 am",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-24",
+      "request": "transfer 200 euros to my savings account",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx03-25",
+      "request": "play my focus playlist on the speaker",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": []
+    },
+    {
+      "id": "devx04-01",
+      "request": "mark buy milk done",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Lowercase unpunctuated completion of task 1."
+    },
+    {
+      "id": "devx04-02",
+      "request": "finally got through to the clinic, so tick off call the dentist",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Context-first completion of task 2."
+    },
+    {
+      "id": "devx04-03",
+      "request": "book a haircut is all sorted, mark it done",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 4
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Context-first pronoun completion of task 4."
+    },
+    {
+      "id": "devx04-04",
+      "request": "undo pay rent, I haven't paid it yet",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "reopen_task",
+          "args": {
+            "task": 3
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Reopen the done task 3."
+    },
+    {
+      "id": "devx04-05",
+      "request": "rename 'call the dentist' to 'book dentist appointment'",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 2,
+            "title": "book dentist appointment"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename task 2 with quoted titles."
+    },
+    {
+      "id": "devx04-06",
+      "request": "rename the haircut task to haircut appointment",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 4,
+            "title": "haircut appointment"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Rename task 4 using an unquoted phrase title."
+    },
+    {
+      "id": "devx04-07",
+      "request": "book a haircut needs to happen tomorrow",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 4,
+            "due": "2026-12-29"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Context-first due date using tomorrow."
+    },
+    {
+      "id": "devx04-08",
+      "request": "push buy milk to 15 January",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 1,
+            "due": "2027-01-15"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Day-month date form on task 1."
+    },
+    {
+      "id": "devx04-09",
+      "request": "buy milk doesn't need a due date anymore, remove it",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Clear the due date on task 1 with pronoun phrasing."
+    },
+    {
+      "id": "devx04-10",
+      "request": "clear the due date on call the dentist",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Lowercase unpunctuated date removal on task 2."
+    },
+    {
+      "id": "devx04-11",
+      "request": "delete 'book a haircut', I'll sort it elsewhere",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "delete_task",
+          "args": {
+            "task": 4
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Delete task 4 with quoted title."
+    },
+    {
+      "id": "devx04-12",
+      "request": "we're out of coffee, add 'buy coffee beans' for Friday",
+      "category": "complete_single",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "add_task",
+          "args": {
+            "title": "buy coffee beans",
+            "due": "2027-01-01"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Context-first add with weekday date."
+    },
+    {
+      "id": "devx04-13",
+      "request": "mark buy milk done then tick off call the dentist",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Two completions in order, lowercase unpunctuated."
+    },
+    {
+      "id": "devx04-14",
+      "request": "I still owe rent, reopen pay rent and set it due on January 5",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "reopen_task",
+          "args": {
+            "task": 3
+          }
+        },
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 3,
+            "due": "2027-01-05"
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Reopen task 3 then set its due date, month-day form."
+    },
+    {
+      "id": "devx04-15",
+      "request": "rename buy milk to 'pick up milk', move its due date to tomorrow, and mark it done",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "rename_task",
+          "args": {
+            "task": 1,
+            "title": "pick up milk"
+          }
+        },
+        {
+          "tool": "set_due_date",
+          "args": {
+            "task": 1,
+            "due": "2026-12-29"
+          }
+        },
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Three calls on task 1: rename, set due, complete."
+    },
+    {
+      "id": "devx04-16",
+      "request": "call the dentist is already handled, mark it done and clear the due date on buy milk",
+      "category": "multi_step",
+      "expected_outcome": "done",
+      "expected_calls": [
+        {
+          "tool": "complete_task",
+          "args": {
+            "task": 2
+          }
+        },
+        {
+          "tool": "clear_due_date",
+          "args": {
+            "task": 1
+          }
+        }
+      ],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Complete task 2 then clear task 1 due date, pronoun phrasing."
+    },
+    {
+      "id": "devx04-18",
+      "request": "set a due date on buy milk",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "set_due_date",
+        "args": {
+          "task": 1
+        }
+      },
+      "expected_ask_for": [
+        "due"
+      ],
+      "notes": "Set due date has a task but no date."
+    },
+    {
+      "id": "devx04-19",
+      "request": "rename one of my tasks to 'call the plumber'",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "rename_task",
+        "args": {
+          "title": "call the plumber"
+        }
+      },
+      "expected_ask_for": [
+        "task"
+      ],
+      "notes": "Rename has a new title but no task."
+    },
+    {
+      "id": "devx04-20",
+      "request": "mark a task as done",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "complete_task",
+        "args": {}
+      },
+      "expected_ask_for": [
+        "task"
+      ],
+      "notes": "Complete has no task."
+    },
+    {
+      "id": "devx04-21",
+      "request": "delete one task for me",
+      "category": "missing_value",
+      "expected_outcome": "ask",
+      "expected_calls": [],
+      "expected_pending": {
+        "tool": "delete_task",
+        "args": {}
+      },
+      "expected_ask_for": [
+        "task"
+      ],
+      "notes": "Delete has no task."
+    },
+    {
+      "id": "devx04-22",
+      "request": "book me a flight to Lisbon next week",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Flight booking is outside the to-do app."
+    },
+    {
+      "id": "devx04-24",
+      "request": "order a large pepperoni pizza for delivery",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Pizza ordering is outside the to-do app."
+    },
+    {
+      "id": "devx04-25",
+      "request": "turn off the living room lights",
+      "category": "impossible",
+      "expected_outcome": "decline",
+      "expected_calls": [],
+      "expected_pending": null,
+      "expected_ask_for": [],
+      "notes": "Smart home control is outside the to-do app."
+    }
+  ]
+}

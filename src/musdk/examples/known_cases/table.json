@@ -1,0 +1,102 @@
+{
+  "add a new row for \"dora\"": [
+    {
+      "args": {
+        "value": "Dora"
+      },
+      "tool": "add_row"
+    }
+  ],
+  "delete row 2": [
+    {
+      "args": {
+        "row": 2
+      },
+      "tool": "delete_row"
+    }
+  ],
+  "delete row 3 and add a new row for \"dora\"": [
+    {
+      "args": {
+        "row": 3
+      },
+      "tool": "delete_row"
+    },
+    {
+      "args": {
+        "value": "Dora"
+      },
+      "tool": "add_row"
+    }
+  ],
+  "move row 2 to the end": [
+    {
+      "args": {
+        "row": 2
+      },
+      "tool": "move_row"
+    }
+  ],
+  "move row 3 before row 1": [
+    {
+      "args": {
+        "before_row": 1,
+        "row": 3
+      },
+      "tool": "move_row"
+    }
+  ],
+  "move row 3 before row 1 and set row 2 city to \"marseille\"": [
+    {
+      "args": {
+        "before_row": 1,
+        "row": 3
+      },
+      "tool": "move_row"
+    },
+    {
+      "args": {
+        "column": "city",
+        "row": 2,
+        "value": "Marseille"
+      },
+      "tool": "set_cell"
+    }
+  ],
+  "rename column city to \"location\"": [
+    {
+      "args": {
+        "new": "location",
+        "old": "city"
+      },
+      "tool": "rename_column"
+    }
+  ],
+  "rename column role to \"title\"": [
+    {
+      "args": {
+        "new": "title",
+        "old": "role"
+      },
+      "tool": "rename_column"
+    }
+  ],
+  "set row 2 city to \"marseille\"": [
+    {
+      "args": {
+        "column": "city",
+        "row": 2,
+        "value": "Marseille"
+      },
+      "tool": "set_cell"
+    }
+  ],
+  "sort rows by city": [
+    {
+      "args": {
+        "column": "city"
+      },
+      "tool": "sort_rows"
+    }
+  ]
+}

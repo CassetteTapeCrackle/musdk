@@ -1,0 +1,364 @@
+{
+  "actually pay rent is not done yet, mark it open again.": [
+    {
+      "args": {
+        "task": 3
+      },
+      "tool": "reopen_task"
+    }
+  ],
+  "add 'book train tickets' on january 15, 2027.": [
+    {
+      "args": {
+        "due": "2027-01-15",
+        "title": "book train tickets"
+      },
+      "tool": "add_task"
+    }
+  ],
+  "add 'buy stamps' due january 5, complete book a haircut, and delete pay rent.": [
+    {
+      "args": {
+        "due": "2027-01-05",
+        "title": "buy stamps"
+      },
+      "tool": "add_task"
+    },
+    {
+      "args": {
+        "task": 4
+      },
+      "tool": "complete_task"
+    },
+    {
+      "args": {
+        "task": 3
+      },
+      "tool": "delete_task"
+    }
+  ],
+  "add 'fix bike tire' for day after tomorrow, clear the due date on buy milk, and set call the dentist due 2027-01-20.": [
+    {
+      "args": {
+        "due": "2026-12-30",
+        "title": "fix bike tire"
+      },
+      "tool": "add_task"
+    },
+    {
+      "args": {
+        "task": 1
+      },
+      "tool": "clear_due_date"
+    },
+    {
+      "args": {
+        "due": "2027-01-20",
+        "task": 2
+      },
+      "tool": "set_due_date"
+    }
+  ],
+  "add 'organize closet' with no due date.": [
+    {
+      "args": {
+        "title": "organize closet"
+      },
+      "tool": "add_task"
+    }
+  ],
+  "add 'organize garage'.": [
+    {
+      "args": {
+        "title": "organize garage"
+      },
+      "tool": "add_task"
+    }
+  ],
+  "add 'renew passport' due tomorrow, then mark buy milk done.": [
+    {
+      "args": {
+        "due": "2026-12-29",
+        "title": "renew passport"
+      },
+      "tool": "add_task"
+    },
+    {
+      "args": {
+        "task": 1
+      },
+      "tool": "complete_task"
+    }
+  ],
+  "add 'renew passport' to my list due tomorrow.": [
+    {
+      "args": {
+        "due": "2026-12-29",
+        "title": "renew passport"
+      },
+      "tool": "add_task"
+    }
+  ],
+  "add 'water the plants' by 2027-01-03.": [
+    {
+      "args": {
+        "due": "2027-01-03",
+        "title": "water the plants"
+      },
+      "tool": "add_task"
+    }
+  ],
+  "add pick up dry cleaning for dec 31.": [
+    {
+      "args": {
+        "due": "2026-12-31",
+        "title": "pick up dry cleaning"
+      },
+      "tool": "add_task"
+    }
+  ],
+  "buy milk doesn't need a due date anymore, clear it.": [
+    {
+      "args": {
+        "task": 1
+      },
+      "tool": "clear_due_date"
+    }
+  ],
+  "buy milk is finished, mark it done.": [
+    {
+      "args": {
+        "task": 1
+      },
+      "tool": "complete_task"
+    }
+  ],
+  "buy stamps today": [
+    {
+      "args": {
+        "due": "2026-12-28",
+        "title": "buy stamps"
+      },
+      "tool": "add_task"
+    }
+  ],
+  "call the dentist is done now, tick it off.": [
+    {
+      "args": {
+        "task": 2
+      },
+      "tool": "complete_task"
+    }
+  ],
+  "change call the dentist to 'dentist appointment'.": [
+    {
+      "args": {
+        "task": 2,
+        "title": "dentist appointment"
+      },
+      "tool": "rename_task"
+    }
+  ],
+  "change the due date of call the dentist to 2027-02-14.": [
+    {
+      "args": {
+        "due": "2027-02-14",
+        "task": 2
+      },
+      "tool": "set_due_date"
+    }
+  ],
+  "clear the due date on buy milk.": [
+    {
+      "args": {
+        "task": 1
+      },
+      "tool": "clear_due_date"
+    }
+  ],
+  "delete buy milk.": [
+    {
+      "args": {
+        "task": 1
+      },
+      "tool": "delete_task"
+    }
+  ],
+  "delete pay rent, i already paid it.": [
+    {
+      "args": {
+        "task": 3
+      },
+      "tool": "delete_task"
+    }
+  ],
+  "get rid of book a haircut.": [
+    {
+      "args": {
+        "task": 4
+      },
+      "tool": "delete_task"
+    }
+  ],
+  "mark buy milk as done.": [
+    {
+      "args": {
+        "task": 1
+      },
+      "tool": "complete_task"
+    }
+  ],
+  "move buy milk to january 10.": [
+    {
+      "args": {
+        "due": "2027-01-10",
+        "task": 1
+      },
+      "tool": "set_due_date"
+    }
+  ],
+  "remove the deadline from call the dentist.": [
+    {
+      "args": {
+        "task": 2
+      },
+      "tool": "clear_due_date"
+    }
+  ],
+  "rename book a haircut to haircut appointment and set it due this friday.": [
+    {
+      "args": {
+        "task": 4,
+        "title": "haircut appointment"
+      },
+      "tool": "rename_task"
+    },
+    {
+      "args": {
+        "due": "2027-01-01",
+        "task": 4
+      },
+      "tool": "set_due_date"
+    }
+  ],
+  "rename book a haircut to haircut appointment.": [
+    {
+      "args": {
+        "task": 4,
+        "title": "haircut appointment"
+      },
+      "tool": "rename_task"
+    }
+  ],
+  "rename buy milk to 'buy oat milk'.": [
+    {
+      "args": {
+        "task": 1,
+        "title": "buy oat milk"
+      },
+      "tool": "rename_task"
+    }
+  ],
+  "rename pay rent to 'pay rent for december'.": [
+    {
+      "args": {
+        "task": 3,
+        "title": "pay rent for december"
+      },
+      "tool": "rename_task"
+    }
+  ],
+  "reopen pay rent, rename it to 'pay rent for december', and set the due date to dec 31.": [
+    {
+      "args": {
+        "task": 3
+      },
+      "tool": "reopen_task"
+    },
+    {
+      "args": {
+        "task": 3,
+        "title": "pay rent for december"
+      },
+      "tool": "rename_task"
+    },
+    {
+      "args": {
+        "due": "2026-12-31",
+        "task": 3
+      },
+      "tool": "set_due_date"
+    }
+  ],
+  "reopen pay rent.": [
+    {
+      "args": {
+        "task": 3
+      },
+      "tool": "reopen_task"
+    }
+  ],
+  "set buy milk due in two weeks.": [
+    {
+      "args": {
+        "due": "2027-01-11",
+        "task": 1
+      },
+      "tool": "set_due_date"
+    }
+  ],
+  "set call the dentist due on 01/15.": [
+    {
+      "args": {
+        "due": "2027-01-15",
+        "task": 2
+      },
+      "tool": "set_due_date"
+    }
+  ],
+  "set the due date for book a haircut to 4 february.": [
+    {
+      "args": {
+        "due": "2027-02-04",
+        "task": 4
+      },
+      "tool": "set_due_date"
+    }
+  ],
+  "take the due date off buy milk and mark call the dentist done.": [
+    {
+      "args": {
+        "task": 1
+      },
+      "tool": "clear_due_date"
+    },
+    {
+      "args": {
+        "task": 2
+      },
+      "tool": "complete_task"
+    }
+  ],
+  "tick off book a haircut.": [
+    {
+      "args": {
+        "task": 4
+      },
+      "tool": "complete_task"
+    }
+  ],
+  "tick off call the dentist and delete book a haircut.": [
+    {
+      "args": {
+        "task": 2
+      },
+      "tool": "complete_task"
+    },
+    {
+      "args": {
+        "task": 4
+      },
+      "tool": "delete_task"
+    }
+  ]
+}
