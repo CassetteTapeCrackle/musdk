@@ -60,12 +60,32 @@ def test_missing_date_is_asked_then_confirmed():
     agent = ask(Call("set_due_date", {"task": 1}, 0.9), ["due"])
     session, _ = chat.send(agent, chat.Session(MILK), "set a date for milk", TODAY)
 
-    unread, answer = chat.send(agent, session, "soon", TODAY)
-    assert unread == session and "could not read" in answer
-
     session, _ = chat.send(agent, session, "tomorrow", TODAY)
     assert session.can_confirm
     assert chat.confirm(todo.APP, session)[0].state.tasks[0].due == date(2026, 12, 27)
+
+
+def test_unread_answer_starts_a_new_request_instead_of_asking_forever():
+    first = Result("ask", MILK, [], ask_for=["due"], pending=Call("set_due_date", {"task": 1}, 0.9))
+    second = Result("decline", MILK, [], reason="the app cannot do this")
+    agent = SequenceAgent([first, second])
+    session, _ = chat.send(agent, chat.Session(MILK), "set a date for milk", TODAY)
+
+    after, answer = chat.send(agent, session, "book a flight to Rome", TODAY)
+
+    assert after == chat.Session(MILK)
+    assert agent.requests[-1][0] == "book a flight to Rome"
+    assert "Starting a new request." in answer
+    assert "cannot do this" in answer
+
+
+def test_cancel_word_drops_a_missing_value_question():
+    agent = ask(Call("set_due_date", {"task": 1}, 0.9), ["due"])
+    session, _ = chat.send(agent, chat.Session(MILK), "set a date for milk", TODAY)
+
+    after, answer = chat.send(agent, session, "cancel", TODAY)
+
+    assert after == chat.Session(MILK) and "Cancelled" in answer
 
 
 def test_missing_task_is_read_from_its_title():
@@ -196,17 +216,17 @@ def test_mutation_request_still_runs_agent():
     assert "add task (title: call mom)" in answer
 
 
-def test_missing_value_prompt_takes_precedence_over_query():
+def test_query_while_answer_is_unread_drops_pending_and_answers():
     agent = FixedAgent(Result("ask", MILK, [], ask_for=["due"],
                               pending=Call("set_due_date", {"task": 1}, 0.9)))
     session, _ = chat.send(agent, chat.Session(MILK), "set a date for milk", TODAY)
 
     after, answer = chat.send(agent, session, "show open tasks", TODAY)
 
-    assert after == session
-    assert after.missing == ("due",)
-    assert "could not read" in answer
-    assert "Open tasks" not in answer
+    assert after == chat.Session(MILK)
+    assert after.missing == ()
+    assert "Starting a new request." in answer
+    assert "Open tasks" in answer
 
 
 def test_query_drops_unconfirmed_pending_call_without_running_agent():

@@ -32,18 +32,33 @@ class Session:
         return self.pending is not None and not self.missing
 
 
+_CANCEL_WORDS = frozenset({"cancel", "never mind", "nevermind", "forget it", "stop", "abort", "quit"})
+
+
 def send(agent: Agent, session: Session, message: str, today: date) -> tuple[Session, str]:
     """One user message: the value just asked for, a read-only question the app answers itself
     (AppSpec.answer_query), or else a new request for the agent."""
+    if message.strip().casefold() in _CANCEL_WORDS and session.pending is not None:
+        return cancel(session)
+    prefix = ""
     if session.missing:
-        return _take_value(agent.app, session, message, today)
+        value, status = _read_value(agent.app, _find_arg(agent.app, session.pending.tool, session.missing[0]),
+                                    message, session.state, today)
+        if value is not None:
+            pending = replace(session.pending, args={**session.pending.args, session.missing[0]: value})
+            after = replace(session, pending=pending, missing=session.missing[1:])
+            return after, _next_question(agent.app, after)
+        if status == "ambiguous":
+            return session, f"I could not read that. {_next_question(agent.app, session)}"
+        prefix = "I could not read that. Starting a new request."
+        session = Session(session.state)
     answer = resolve_app(agent.app).answer_query(message, session.state, today)
     if answer is not None:
-        lines = ["Dropped the unconfirmed action."] if session.pending else []
+        lines = [prefix] if prefix else (["Dropped the unconfirmed action."] if session.pending else [])
         lines.append(answer)
         return Session(session.state), "\n\n".join(lines)
     result = agent.run(message, session.state, today)
-    lines = ["Dropped the unconfirmed action."] if session.pending else []
+    lines = [prefix] if prefix else (["Dropped the unconfirmed action."] if session.pending else [])
     lines += [f"Done: {_describe(agent.app, session.state, call)}" for call in result.calls]
     after = Session(result.state)
     if result.outcome == "ask" and result.pending:
@@ -136,27 +151,25 @@ def _to_ask(pending: Call, ask_for: list[str]) -> tuple[str, ...]:
     return tuple(name for name in ask_for if name not in pending.args)
 
 
-def _take_value(app: App, session: Session, message: str, today: date) -> tuple[Session, str]:
-    name = session.missing[0]
-    value = _read_value(app, _find_arg(app, session.pending.tool, name), message, session.state, today)
-    if value is None:
-        return session, f"I could not read that. {_next_question(app, session)}"
-    pending = replace(session.pending, args={**session.pending.args, name: value})
-    after = replace(session, pending=pending, missing=session.missing[1:])
-    return after, _next_question(app, after)
+def _read_value(app: App, arg: Arg, message: str, state: object, today: date) -> tuple[object | None, str]:
+    """The answer to a question about one argument, read by code.
 
-
-def _read_value(app: App, arg: Arg, message: str, state: object, today: date) -> object | None:
-    """The answer to a question about one argument, read by code. None: unreadable or ambiguous."""
+    Returns (value, "ok") when one value was read, (None, "ambiguous") when the message matches
+    several values, or (None, "unread") when it does not answer the question at all.
+    """
     text = message.strip()
     if arg.kind == "text":
-        return text or None
+        return (text, "ok") if text else (None, "unread")
     if arg.kind == "date":
         options = date_candidates(text, today)
     else:
         options = [(label, value) for label, value in app.item_options[arg.kind](state)
                    if _matches_item(label, text)]
-    return options[0][1] if len(options) == 1 else None
+    if len(options) == 1:
+        return options[0][1], "ok"
+    if len(options) > 1:
+        return None, "ambiguous"
+    return None, "unread"
 
 
 def _matches_item(label: str, text: str) -> bool:
