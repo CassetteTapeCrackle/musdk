@@ -24,7 +24,13 @@ from musdk.runtime.agent import (
 )
 from musdk.runtime.compiler import NOT_SPECIFIED
 from musdk.runtime.decision import Backend, Decision
-from musdk.runtime.reasoning import KnownCaseStore, ReasoningAgent, _action_cues, split_request
+from musdk.runtime.reasoning import (
+    KnownCaseStore,
+    ReasoningAgent,
+    _action_cues,
+    effective_hints,
+    split_request,
+)
 
 MONDAY = date(2026, 12, 21)
 TODAY = date(2026, 12, 28)
@@ -1532,3 +1538,18 @@ def test_table_app_derives_action_words_from_its_tool_names():
     assert table.APP.hints.action_words == ()
     assert split_request("sort rows by city and add row Dana", table.APP) == ["sort rows by city", "add row Dana"]
     assert split_request("add row Dana and sort rows by city", table.APP) == ["add row Dana", "sort rows by city"]
+
+
+def test_effective_hints_reads_verbs_from_noun_first_tool_names():
+    expenses = App(
+        name="expenses",
+        description="Track expenses.",
+        tools=[
+            Tool("expense_delete", "Delete an expense.", "delete", (Arg("expense", "text", True),)),
+            Tool("expense_create", "Create an expense.", "add", (Arg("expense", "text", True),)),
+        ],
+        run=lambda state, tool, args: state,
+        snapshot=lambda state: "",
+        item_options={},
+    )
+    assert effective_hints(expenses).action_words == ("delete", "create")

@@ -33,9 +33,20 @@ _PATTERNS = [
 ]
 
 
-# A quoted span, quote marks included. A quote does not open right after a letter or digit, nor close
-# right before one, so "I'm" is not a quote. candidates.py uses the same rule.
-QUOTED_SPAN = re.compile(r"""(?<![A-Za-z0-9])['"`“‘][^'"`’”]{1,200}['"`’”](?![A-Za-z0-9])""")
+def _quote_pattern(opener: str, closer: str) -> str:
+    """One quote form: escapes are kept inside the span, and an apostrophe between two word characters
+    is part of it, so "Bob's party" and 'Don't panic' are read whole."""
+    inner = rf"\\.|[^{re.escape(closer)}\\]"
+    if opener in "'‘":
+        inner += rf"|(?<=\w){re.escape(closer)}(?=\w)"
+    return rf"{re.escape(opener)}((?:{inner}){{1,200}}){re.escape(closer)}"
+
+
+# A quoted span, quote marks included. A quote does not open right after a word character, nor close
+# right before one, so "I'm" is not a quote. Shared with candidates.py.
+QUOTED_SPAN = re.compile(r"(?<!\w)(?:" + "|".join(
+    _quote_pattern(opener, closer) for opener, closer in
+    [('"', '"'), ("'", "'"), ("`", "`"), ("“", "”"), ("‘", "’")]) + r")(?!\w)")
 _TOKEN = re.compile(r"[A-Za-z]+")
 # Words written before a date that belong to it when a date is cut out of the text ("due friday").
 DATE_LEAD_WORDS = ("on", "by", "due", "for", "until", "till", "before")

@@ -158,11 +158,13 @@ def _copy_state(state: object) -> object:
 def effective_hints(app: App) -> LanguageHints:
     """The app's LanguageHints, with the verbs of its tool names as action words when it gives none.
 
-    A tool named sort_rows makes "sort" open a clause, so a new app splits requests with no hints.
+    A tool named sort_rows makes "sort" open a clause, and expense_delete adds "delete", so a new app
+    splits requests with no hints.
     """
     if app.hints.action_words:
         return app.hints
-    verbs = tuple(dict.fromkeys(tool.name.split("_")[0] for tool in app.tools))
+    known = {*_BASE_ACTIONS, *_CUE_VERBS}
+    verbs = tuple(dict.fromkeys(verb for tool in app.tools for verb in _name_verbs(tool.name, known)))
     return replace(app.hints, action_words=verbs)
 
 
@@ -185,14 +187,14 @@ def _action_cues(app: App, request: str) -> set[str]:
         return app.hints.action_cues(request)
     written = set(re.findall(r"[a-z]+", mask_quoted(request, " ").lower()))
     verbs = {*_BASE_ACTIONS, *_CUE_VERBS, *app.hints.action_words}
-    return {tool.name for tool in app.tools if _name_verbs(tool.name, verbs) & written}
+    return {tool.name for tool in app.tools if any(verb in written for verb in _name_verbs(tool.name, verbs))}
 
 
-def _name_verbs(tool_name: str, verbs: set[str]) -> set[str]:
+def _name_verbs(tool_name: str, verbs: set[str]) -> tuple[str, ...]:
     """The verb words of a tool name: "add_task" gives add, "expense_delete" gives delete; a name with
     no known verb falls back to its first word."""
     words = tool_name.split("_")
-    return {word for word in words if word in verbs} or {words[0]}
+    return tuple(dict.fromkeys(word for word in words if word in verbs)) or (words[0],)
 
 
 def _offered_dates(request: str, today: date | None) -> set[date]:

@@ -173,3 +173,9 @@ def test_interior_prepositions_still_end_a_title_before_a_list_or_a_time():
     assert "pick up kids" in phrases("add pick up kids at noon", hints=HINTS)
     assert all("in 3" not in phrase and "days" not in phrase
                for phrase in phrases("add call mom in 3 days", hints=HINTS))
+
+
+def test_destination_item_nouns_come_from_hints():
+    with_hints = phrases("add buy oat milk to my tasks", hints=HINTS)
+    assert "buy oat milk" in with_hints and not any("tasks" in phrase for phrase in with_hints)
+    assert "report on tasks" in phrases("add report on tasks", hints=LanguageHints())

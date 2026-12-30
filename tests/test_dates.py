@@ -159,6 +159,8 @@ def test_real_words_are_never_snapped(word):
 
 def test_typos_inside_quotes_stay_as_written():
     assert normalize_date_typos("add 'saturady night' on wendsday") == "add 'saturady night' on wednesday"
+    assert normalize_date_typos('add "Bob\'s saturady party" on wendsday') == 'add "Bob\'s saturady party" on wednesday'
+    assert normalize_date_typos("add 'Don't meet saturady' on wendsday") == "add 'Don't meet saturady' on wednesday"
 
 
 def test_date_spans_index_the_original_text_and_masking_keeps_its_length():

@@ -66,10 +66,13 @@ def send(agent: Agent, session: Session, message: str, today: date) -> tuple[Ses
                                     message, target_state, today)
         if value is not None:
             pending = replace(session.pending, args={**session.pending.args, session.missing[0]: value})
-            after = replace(session, pending=pending, missing=session.missing[1:], last_applied=())
+            missing = session.missing[1:]
+            after = replace(session, pending=pending, missing=missing, last_applied=())
             refusal = _refusal(agent.app, after, session.missing[0])
             if refusal:
                 return replace(session, last_applied=()), f"I could not use that: {refusal}. {_next_question(agent.app, session)}"
+            if not missing and session.planned_calls:
+                after = replace(after, planned_calls=(*session.planned_calls, pending))
             return after, _next_question(agent.app, after)
         if status == "ambiguous":
             return replace(session, last_applied=()), f"I could not read that. {_next_question(agent.app, session)}"
@@ -300,6 +303,11 @@ def _refusal(app: App, session: Session, arg_name: str) -> str:
         trial = copy.deepcopy(session.state)
     except (TypeError, copy.Error):
         return ""
+    for call in session.planned_calls:
+        try:
+            trial = app.run(trial, call.tool, call.args)
+        except AppError:
+            return ""
     try:
         app.run(trial, session.pending.tool, session.pending.args)
     except AppError as error:

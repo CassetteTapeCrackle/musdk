@@ -19,6 +19,10 @@ Options, for either app:
   Crivo and Laya need their ONNX weights (`musdk models fetch <name>`) and `uv sync --extra model`.
   The model switcher in the top bar shows the exact command for a model that is not installed yet.
 - `--glass clear|white`: the widget finish. Clear is the default; the top bar toggles it live.
+- `--reasoning` / `--no-reasoning`: run the reasoning layer (default: on; the top bar toggles it live).
+- `--known-cases`: replay the bundled known-case store (implies `--reasoning`; the top bar toggles it live).
+- `--known-cases-file PATH`: load a custom known-cases JSON file (implies `--known-cases` and `--reasoning`).
+- `--session-file PATH`: keep the chat session across restarts in a JSON file.
 
 `ui/app.py` holds the backend. The same methods answer `window.pywebview.api` in the window and
 the `/api/*` JSON endpoints in browser mode. The page (`index.html`, `demo.css`, `demo.js`) shows

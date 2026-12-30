@@ -601,3 +601,41 @@ def test_paused_plan_reads_missing_item_against_state_after_planned_calls():
     assert filled.pending.args == {"task": 2}
     assert "delete task (task: buy milk)" in confirm_prompt
     assert "buy silk" not in confirm_prompt
+
+
+def test_paused_plan_validates_text_answer_against_state_after_planned_calls():
+    paused = Result(
+        "ask", MILK, [], reason="a required value is missing", ask_for=["title"],
+        pending=Call("rename_task", {"task": 2}, 0.8),
+        planned_calls=[Call("add_task", {"title": "buy oat milk"}, 0.9)],
+    )
+    agent = FixedAgent(paused)
+    session, question = chat.send(agent, chat.Session(MILK), "add buy oat milk and rename it", TODAY)
+    assert question == "What should the title be?"
+
+    filled, confirm_prompt = chat.send(agent, session, "buy soy milk", TODAY)
+    assert filled.can_confirm and "could not use" not in confirm_prompt
+    assert confirm_prompt.startswith("Should I run these 2 actions?")
+
+    confirmed, reply = chat.confirm(agent, filled)
+    assert [task.title for task in confirmed.state.tasks] == ["buy milk", "buy soy milk"]
+    assert reply.count("Done: ") == 2
+
+
+def test_paused_plan_keeps_duplicate_call_when_filled_pending_matches_planned():
+    planned = Call("add_task", {"title": "walk dog"}, 0.9)
+    paused = Result(
+        "ask", MILK, [], reason="a required value is missing", ask_for=["title"],
+        pending=Call("add_task", {}, 0.9),
+        planned_calls=[planned],
+    )
+    agent = FixedAgent(paused)
+    session, _ = chat.send(agent, chat.Session(MILK), "add walk dog and add another", TODAY)
+
+    filled, confirm_prompt = chat.send(agent, session, "walk dog", TODAY)
+    assert chat.plan_calls(filled) == [planned, planned]
+    assert confirm_prompt.startswith("Should I run these 2 actions?")
+
+    confirmed, reply = chat.confirm(agent, filled)
+    assert [task.title for task in confirmed.state.tasks] == ["buy milk", "walk dog", "walk dog"]
+    assert reply.count("Done: ") == 2
