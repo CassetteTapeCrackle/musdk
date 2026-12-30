@@ -5,15 +5,22 @@ lists the artifacts it knows how to install, and `musdk models` installs them in
 
 ## What is in the manifest
 
-Two artifacts, `crivo-68m-v2-onnx-int8` and `laya-v2-pruned2-onnx-int8`. Both are example
-fine-tunes for the `todo` app, and each calibration file (`crivo-68m-v2.json`, `laya-v2.json`) was
-fitted on the to-do dev set. They are not general-purpose models. Nothing in the manifest suits a
-new app: on another app they pick wrong actions (an audit run of Crivo on a third-party expense app
-deleted the wrong item without asking), and `musdk models list` shows no other entry. Use them to
-try the runtime and to see the artifact layout, not as a starting point for your own agent.
+Four published ONNX artifacts live in the manifest (`musdk models list`):
 
-To start a new app, take a base model from Hugging Face, fine-tune it on your app's data and build
-your own artifact:
+| Artifact | Purpose | Backend | License | Calibration |
+| --- | --- | --- | --- | --- |
+| `laya-base-onnx-int8` | General base starter (`convaiinnovations/laya`, not fine-tuned) | `laya-onnx` | Apache-2.0 | None (fit with `musdk calibrate`) |
+| `crivo-68m-base-onnx-int8` | General base starter (`tardellirs/crivo-68m`, not fine-tuned) | `crivo-onnx` | CC-BY-NC-4.0 | None (fit with `musdk calibrate`) |
+| `laya-v2-pruned2-onnx-int8` | Example fine-tune for the `todo` app only | `laya-onnx` | Apache-2.0 | `laya-v2.json` (`todo` only) |
+| `crivo-68m-v2-onnx-int8` | Example fine-tune for the `todo` app only | `crivo-onnx` | CC-BY-NC-4.0 | `crivo-68m-v2.json` (`todo` only) |
+
+Do not run the two `v2` to-do models on a different app: they were fine-tuned and calibrated on the
+to-do dev set and will pick wrong actions out of domain. For a new app at Tier 1 or Tier 2, fetch a
+base ONNX starter (`laya-base-onnx-int8` or `crivo-68m-base-onnx-int8`) and fit calibration on your
+own dev set with `musdk calibrate`.
+
+For Tier 3 (app-specific fine-tuning), take a base PyTorch checkpoint from Hugging Face, fine-tune
+it on your app's data and build your own ONNX artifact:
 
 | Family | Base model | License | Extras |
 | --- | --- | --- | --- |
@@ -43,8 +50,9 @@ the manifest, extracts it into a temporary directory (refusing links and paths t
 directory), checks the backend's artifact layout and every file checksum, and only then moves it to
 `<cache>/<name>`. A model that exists and verifies is reused. A broken one needs `--force`.
 
-Entries point at GitHub Release assets of this repository:
-`https://github.com/CassetteTapeCrackle/musdk/releases/download/v0.1.0a1/<archive-name>`. Pass
+Entries point at GitHub Release assets of this repository
+(`https://github.com/CassetteTapeCrackle/musdk/releases/download/<tag>/<archive-name>`, using
+`v0.1.0a1` for the to-do example fine-tunes and `v0.1.0a2` for the base ONNX starters). Pass
 `--from ARCHIVE_PATH_OR_URL` to install from an archive you obtained elsewhere; the same checks apply.
 
 ## What each entry is for
@@ -89,5 +97,3 @@ The same notice is in `NOTICE`.
    packs `<name>.tar.gz` and adds or updates the manifest entry with sizes and checksums.
 3. Upload the archive as an asset of the GitHub release, set the entry's `url` (pass `--url`) and
    `status`, and release a new musdk version that carries the updated manifest.
-
-Only the fine-tuned example models are distributed this way, never base models.

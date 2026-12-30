@@ -46,6 +46,52 @@
         "tokenizer/tokenizer.json": "0b3214f8efe1327290428b84e5d344ff3f2442686c1b89fb7b42c13a79ce6779",
         "tokenizer/tokenizer_config.json": "08d4cf3ac4dca381759441b85b91a6d40e688471dcd33d15d6649eb0a9a854d1"
       }
+    },
+    {
+      "name": "crivo-68m-base-onnx-int8",
+      "family": "crivo",
+      "backend": "crivo-onnx",
+      "description": "Crivo 68M base model (tardellirs/crivo-68m), general starter (not fine-tuned), weight-only int8 ONNX",
+      "license": "CC-BY-NC-4.0",
+      "license_note": "Non-commercial use only (CC-BY-NC-4.0).",
+      "calibration": null,
+      "status": "published",
+      "archive": {
+        "name": "crivo-68m-base-onnx-int8.tar.gz",
+        "size": 142220479,
+        "sha256": "ba34b8fbaa38ed281ad144d12caddb8ab4ef0250250b8608e5a000c6bd6ff8f2",
+        "url": "https://github.com/CassetteTapeCrackle/musdk/releases/download/v0.1.0a2/crivo-68m-base-onnx-int8.tar.gz"
+      },
+      "files": {
+        "config.json": "d7f552e79dc482178d38b86113a733a97657d7d69452083c7dfca63e1147105f",
+        "model.onnx": "97d21ab3a5f080cbea9899dc21211fcfbe1b5dc935cbe0bdafe41fa33242c67a",
+        "model.onnx.data": "45a2b62b87060dbe33671b76486b9cf781de997d0ecf6fb88e0c66e8f6089e41",
+        "tokenizer.json": "858fe1cd418807d6c71c01e24b6d3239a224a1e3c995472fef20841e09eab056",
+        "tokenizer_config.json": "5907f8c83c2f11d3e00bb5eda5d5e0c0046db901e4dbf0ab3060a08cbfe2b0f3"
+      }
+    },
+    {
+      "name": "laya-base-onnx-int8",
+      "family": "laya",
+      "backend": "laya-onnx",
+      "description": "Laya (ModernBERT-large) base model (convaiinnovations/laya), general starter (not fine-tuned), weight-only int8 ONNX",
+      "license": "Apache-2.0",
+      "license_note": "Laya base model license: Apache-2.0.",
+      "calibration": null,
+      "status": "published",
+      "archive": {
+        "name": "laya-base-onnx-int8.tar.gz",
+        "size": 461583627,
+        "sha256": "0526d2a0d1f9d56ccb37113ccdc44e3d2d2781caecc4133dfc7eb99923c48cd3",
+        "url": "https://github.com/CassetteTapeCrackle/musdk/releases/download/v0.1.0a2/laya-base-onnx-int8.tar.gz"
+      },
+      "files": {
+        "model.onnx": "bdf0c7dac815b24ee9c24290a1cb71c814283b0258f01a9f379633ff73727a44",
+        "model.onnx.data": "63f0e18f4b323dc00ebd0a23e681166dc6b2ce43c44e8b9e4a332ced57ab559a",
+        "rl_agent_config.json": "ae287b56bbcf5f8c4f4541ae9dfd00c914c4c48b940b8398c3058af37ba92bbd",
+        "tokenizer/tokenizer.json": "6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
+        "tokenizer/tokenizer_config.json": "50044de60daaa73df97d262e15a40d4faf0160e7d742df64b377877a1320dd12"
+      }
     }
   ]
 }

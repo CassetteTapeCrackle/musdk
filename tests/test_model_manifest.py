@@ -47,7 +47,11 @@ def test_shipped_manifest_entries_are_consistent_with_the_package():
         assert all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in (entry.archive_sha256, *entry.files.values()))
         assert entry.calibration is None or (RESOURCE_DIRS["configs"] / entry.calibration).is_file()
         assert entry.license
-        assert entry.url == f"https://github.com/CassetteTapeCrackle/musdk/releases/download/v0.1.0a1/{entry.archive_name}"
+        assert entry.url is not None
+        assert re.fullmatch(
+            rf"https://github\.com/CassetteTapeCrackle/musdk/releases/download/v\d+\.\d+\.\d+[a-z0-9]*/{re.escape(entry.archive_name)}",
+            entry.url,
+        )
         assert entry.archive_name == f"{entry.name}.tar.gz"
 
 
