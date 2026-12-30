@@ -19,8 +19,11 @@ python -c "from huggingface_hub import snapshot_download; snapshot_download('con
 python -c "from huggingface_hub import snapshot_download; snapshot_download('tardellirs/crivo-68m', local_dir='models/crivo-base')"
 ```
 
-The two ONNX artifacts of `musdk models` are to-do-only example fine-tunes, not base models
-([models.md](models.md)).
+`musdk models` publishes four ONNX artifacts ([models.md](models.md)): two general base starters on
+`v0.1.0a2` (`laya-base-onnx-int8`, Apache-2.0, and `crivo-68m-base-onnx-int8`, CC-BY-NC-4.0) for
+Tier 1 and Tier 2 calibration on any new app, and two `todo`-only example fine-tunes on `v0.1.0a1`
+(`laya-v2-pruned2-onnx-int8`, `crivo-68m-v2-onnx-int8`). Tier 3 fine-tuning starts from the Hugging
+Face PyTorch checkpoints above.
 
 ```sh
 DATA="$(musdk resources data)"
@@ -45,8 +48,10 @@ app and any registered model adapter:
     check -> export -> known-cases -> mix -> rows -> train -> calibrate -> eval -> gate -> build-onnx
 
 The `rows` and `train` stages call the model adapter named by the recipe's `model_adapter`. Both
-families have a bundled trainer. A recipe may set `train.command` instead to run any other trainer;
-missing training keys are a clean stage error and the provenance is still written.
+families have a bundled trainer (`finetune_laya` / `finetune_laya_stages` for Laya, `finetune_crivo`
+for Crivo) and forward optional training keys from `train.*`. Both adapters also accept an explicit
+`train.command` override to run any other trainer; missing training keys are a clean stage error and
+the provenance is still written.
 
 ## 1. App contract
 
@@ -197,8 +202,10 @@ maps each option label to itself and `target` is a one-hot list, noul `criteria`
 ## 5. Balanced and hard mixes
 
 `musdk/tools/build_training_mix.py` builds a deterministic, deduplicated mix from decision-example
-files. It refuses a path with a `heldout` segment (the exact lowercase folder name). The row
-exporters and the fine-tune scripts do not check paths, so never point them at a sealed folder.
+files. Like the row exporters (`export_laya_training`, `export_crivo_training`), the fine-tune
+scripts (`finetune_laya`, `finetune_laya_stages`, `finetune_crivo`) and the library eval helpers, it
+enforces `ensure_not_heldout` and refuses any path that names or resolves into a `heldout` or
+`held-out` folder.
 Defaults:
 
 - Equal category weights across `complete_single`, `multi_step`, `missing_value` and `impossible`.
@@ -246,7 +253,10 @@ python -m musdk.tools.finetune_laya_stages \
 ```
 
 Calibration configs under `musdk/configs/` store temperatures and risk thresholds only, not
-optimizer settings (see the README in that folder).
+optimizer settings (see the README in that folder). A recipe with `model_adapter: "laya"` forwards
+optional keys (`epochs`, `encoder_lr`, `head_lr`, `eval_data`, `micro_batch`, `grad_accum`,
+`eval_batch`, `loss`, `seed`, `max_len`, `head_max_len`, or `stage2_data` with `epochs1`,
+`epochs2`, `lr1`, `lr2`), and also accepts an explicit `train.command` override.
 
 ### Crivo
 
@@ -356,13 +366,17 @@ scores do not estimate performance on unseen requests.
 `musdk gate` (`musdk/tools/promotion_gate.py`) compares a champion report and a candidate report.
 A report holds a `records` list or a `splits` map. The rules:
 
-- Both reports hold the same request ids for each split, and the same splits.
-- Wrong actions may not increase on any split, `dev` included.
-- Category floors may not drop on any split, `dev` included: `impossible` decline rate,
-  `missing_value` ask rate and `complete_single` task success rate.
-- Both reports need at least one primary split (`validation` or `stress`). On a primary split,
-  success may drop by at most one request (two in compression mode, or N with `--max-accuracy-drop`).
-  `dev` has no accuracy-drop limit of its own.
+- Both reports hold the same splits, and gated splits hold the same request ids.
+- Both reports need at least one primary split (`validation` or `stress`). When a primary split is
+  present, a `dev` split is reported in the gate details without blocking the gate.
+- On gated splits, wrong actions may not increase.
+- On gated splits, category floors may not drop: `impossible` decline rate, `missing_value` ask
+  rate and `complete_single` task success rate. In compression mode, the `complete_single` floor
+  honors the same bounded request drop as task success so a candidate within its drop budget does
+  not fail spuriously on `complete_single`; `impossible` decline and `missing_value` ask safety
+  floors still cannot drop.
+- On a primary split (`validation` or `stress`), task success may drop by at most one request
+  (two in compression mode, or N with `--max-accuracy-drop`).
 - Strict mode needs at least one primary split to improve by 2 percentage points.
 - Calibration metrics `ece` and `brier` may not be worse by more than `0.01`, and latency metrics
   must stay within 1.2 times the champion value. Disk and memory metrics may not increase. A metric

@@ -32,11 +32,11 @@ if TYPE_CHECKING:
     from musdk.models.manifest import ModelEntry
 
 OPTIONAL_PACKAGES = ("numpy", "onnxruntime", "tokenizers", "gradio", "torch", "transformers", "onnx",
-                     "safetensors", "huggingface_hub", "laya", "gliner2")
+                     "onnxscript", "safetensors", "huggingface_hub", "laya", "gliner2")
 # The extra that installs each optional module, for the hint printed after an ImportError.
 EXTRA_FOR_MODULE = {"numpy": "model", "onnxruntime": "model", "tokenizers": "model", "torch": "onnx",
-                    "transformers": "onnx", "onnx": "onnx", "safetensors": "onnx", "gradio": "demo",
-                    "laya": "laya"}
+                    "transformers": "onnx", "onnx": "onnx", "onnxscript": "onnx", "safetensors": "onnx",
+                    "huggingface_hub": "onnx", "gradio": "demo", "laya": "laya", "gliner2": "gliner2"}
 _PLUGIN_ERRORS = (ImportError, ValueError, RuntimeError, SyntaxError)
 _PLUGIN_SOURCES = (("contract/registry.py", "MUSDK_APPS", "musdk.apps"),
                    ("backends/registry.py", "MUSDK_BACKENDS", "musdk.backends"),
@@ -203,14 +203,11 @@ def _mib(size: int) -> str:
     return f"{size / (1 << 20):.0f} MiB"
 
 
-def _is_todo_model(entry: ModelEntry) -> bool:
-    return "todo" in entry.description.casefold().replace("-", "")
-
-
 def _fetch_hint(entry: ModelEntry, path: Path) -> str:
     parts = ["use it:"]
-    if _is_todo_model(entry):
-        parts.append("--app todo")
+    app_scope = getattr(entry, "app", None)
+    if app_scope:
+        parts.append(f"--app {app_scope}")
     parts.append(f"--backend {entry.backend} --model {path}")
     if entry.calibration:
         parts.append(f"--calibration {RESOURCE_DIRS['configs'] / entry.calibration}")
@@ -265,8 +262,9 @@ def cmd_models(args: argparse.Namespace) -> int:
         return 0
     print(f"installed {entry.name} at {path}")
     print(hint)
-    if _is_todo_model(entry):
-        print(f"note: {entry.name} is fine-tuned for the todo app; another app needs its own training data")
+    app_scope = getattr(entry, "app", None)
+    if app_scope:
+        print(f"note: this model and calibration are fitted for the {app_scope} app only")
     return 0
 
 
@@ -561,6 +559,19 @@ def onnx_command(args: argparse.Namespace) -> list[str]:
     return _require_core().adapters.get_model_adapter(args.family).build_onnx_command(args.checkpoint, args.out, options, args.python)
 
 
+def _file_stamp(path: Path) -> tuple[int, int, int]:
+    stat = path.stat()
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+def _dir_stamps(root: Path) -> dict[str, tuple[int, int, int]]:
+    return {
+        path.relative_to(root).as_posix(): _file_stamp(path)
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
 def cmd_build_onnx(args: argparse.Namespace) -> int:
     from musdk.models import artifacts
 
@@ -568,6 +579,9 @@ def cmd_build_onnx(args: argparse.Namespace) -> int:
     print("+ " + shlex.join(command))
     if args.dry_run:
         return 0
+    adapter = _require_core().adapters.get_model_adapter(args.family)
+    expected = {name for layout in adapter.artifact_layouts.values() for name in layout}
+    before = _dir_stamps(args.out) if args.out.is_dir() else {}
     try:
         completed = subprocess.run(command, check=False)
     except OSError as error:
@@ -575,13 +589,24 @@ def cmd_build_onnx(args: argparse.Namespace) -> int:
         return 1
     if completed.returncode != 0:
         return completed.returncode
-    adapter = _require_core().adapters.get_model_adapter(args.family)
     missing = [name for layout in adapter.artifact_layouts.values() for name in layout
                if not (args.out / name).is_file()]
     if missing:
         print(f"error: {args.out} is missing {', '.join(missing)}", file=sys.stderr)
         return 1
-    print(f"wrote {artifacts.write_checksums(args.out)}")
+    checksums = artifacts.artifact_checksums(args.out)
+    stale = sorted(
+        name for name in checksums
+        if name not in expected and name in before and _file_stamp(args.out / name) == before[name]
+    )
+    if stale:
+        checksum_path = args.out / artifacts.CHECKSUM_FILE
+        _write_json(checksum_path, {name: digest for name, digest in checksums.items() if name not in stale})
+        print(f"warning: left pre-existing file(s) out of {artifacts.CHECKSUM_FILE}: {', '.join(stale)}",
+              file=sys.stderr)
+    else:
+        checksum_path = artifacts.write_checksums(args.out)
+    print(f"wrote {checksum_path}")
     return 0
 
 
@@ -614,7 +639,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
 # serve
 
 
-def launch_web(agent: object, session_file: Path | None) -> None:
+def launch_web(agent: object, session_file: Path | None,
+               launch_kwargs: Mapping[str, object] | None = None) -> None:
     import gradio as gr
 
     from musdk.runtime import web
@@ -625,7 +651,7 @@ def launch_web(agent: object, session_file: Path | None) -> None:
         page = web.build(agent, session_file)
     except SessionStoreError as error:
         raise SystemExit(f"Could not load session file: {error}") from error
-    page.launch(theme=theme)
+    page.launch(theme=theme, **(launch_kwargs or {}))
 
 
 def cmd_serve(args: argparse.Namespace, web_argv: Sequence[str]) -> int:
@@ -640,7 +666,7 @@ def cmd_serve(args: argparse.Namespace, web_argv: Sequence[str]) -> int:
     except (OSError, ValueError, ImportError) as error:
         return _print_error(error)
     try:
-        launch_web(agent, options.session_file)
+        launch_web(agent, options.session_file, web.launch_kwargs(options))
     except ImportError as error:
         print(f"error: {error}. The chat demo needs the demo extra: pip install 'musdk-ai[demo]'", file=sys.stderr)
         return 1

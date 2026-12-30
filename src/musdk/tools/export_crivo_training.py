@@ -18,8 +18,8 @@ from musdk.eval.folds import ensure_not_heldout
 NOUL_CRITERIA = {"false": "", "true": ""}
 
 
-def load_examples(path: Path) -> list[dict[str, object]]:
-    with path.open(encoding="utf-8") as file:
+def load_examples(path: Path | str) -> list[dict[str, object]]:
+    with ensure_not_heldout(path).open(encoding="utf-8") as file:
         return [json.loads(line) for line in file if line.strip()]
 
 

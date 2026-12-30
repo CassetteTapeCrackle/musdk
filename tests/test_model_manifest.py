@@ -53,6 +53,19 @@ def test_shipped_manifest_entries_are_consistent_with_the_package():
             entry.url,
         )
         assert entry.archive_name == f"{entry.name}.tar.gz"
+    assert entries["crivo-68m-v2-onnx-int8"].app == "todo"
+    assert entries["laya-v2-pruned2-onnx-int8"].app == "todo"
+    assert entries["crivo-68m-base-onnx-int8"].app is None
+    assert entries["laya-base-onnx-int8"].app is None
+
+
+def test_manifest_entry_app_defaults_to_none_and_rejects_non_string(staged):
+    assert manifest.get_entry("toy-model").app is None
+    raw = json.loads(manifest.MANIFEST_PATH.read_text(encoding="utf-8"))
+    raw["models"][0]["app"] = 123
+    manifest.MANIFEST_PATH.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(manifest.ModelFetchError, match="app must be a string or null"):
+        manifest.load_manifest()
 
 
 def test_fetch_installs_a_verified_model_and_doctor_accepts_it(staged, capsys):

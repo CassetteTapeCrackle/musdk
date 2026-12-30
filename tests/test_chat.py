@@ -459,6 +459,45 @@ def test_missing_text_the_app_accepts_goes_to_confirmation():
     assert after.can_confirm and after.pending.args["new"] == "person"
 
 
+def test_refusal_check_propagates_unexpected_app_crash():
+    def broken_run(state, tool, args):
+        raise RuntimeError("database connection lost")
+
+    broken_app = replace(todo.APP, run=broken_run)
+
+    class BrokenAgent:
+        app = broken_app
+
+        def run(self, request, state, today):
+            return Result("ask", MILK, [], ask_for=["title"], pending=Call("rename_task", {"task": 1}, 0.9))
+
+    agent = BrokenAgent()
+    session, _ = chat.send(agent, chat.Session(MILK), "rename milk", TODAY)
+
+    with pytest.raises(RuntimeError, match="database connection lost"):
+        chat.send(agent, session, "oat milk", TODAY)
+
+
+def test_refusal_check_ignores_value_error_and_proceeds_to_confirmation():
+    def flaky_run(state, tool, args):
+        raise ValueError("unexpected format")
+
+    flaky_app = replace(todo.APP, run=flaky_run)
+
+    class FlakyAgent:
+        app = flaky_app
+
+        def run(self, request, state, today):
+            return Result("ask", MILK, [], ask_for=["title"], pending=Call("rename_task", {"task": 1}, 0.9))
+
+    agent = FlakyAgent()
+    session, _ = chat.send(agent, chat.Session(MILK), "rename milk", TODAY)
+
+    after, _ = chat.send(agent, session, "oat milk", TODAY)
+
+    assert after.can_confirm and after.pending.args["title"] == "oat milk"
+
+
 # --- call keys (M32) ---
 
 

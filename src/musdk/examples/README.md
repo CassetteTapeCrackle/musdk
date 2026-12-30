@@ -45,9 +45,17 @@ batches (`musdk known-cases --file data/train/...`), not from the dev or stress 
 
 ## Model demos (Laya and Crivo ONNX)
 
-Both models below are example fine-tunes for the to-do (`todo`) app, with calibrations fitted on its
-dev set. They are not general-purpose models: on another app they pick wrong actions. Use them with
-`--app todo` to see the runtime, and build your own from a base model for any other app
+`musdk models list` shows four published ONNX artifacts:
+
+- **General base starters (`v0.1.0a2`):** `laya-base-onnx-int8` (Apache-2.0) and
+  `crivo-68m-base-onnx-int8` (CC-BY-NC-4.0), un-fine-tuned ONNX starters for Tier 1 and Tier 2
+  calibration on any new app.
+- **To-do example fine-tunes (`v0.1.0a1`):** `laya-v2-pruned2-onnx-int8` and
+  `crivo-68m-v2-onnx-int8`, fine-tuned and calibrated for the `todo` app only. Do not run the `v2`
+  models on another app: they pick wrong actions out of domain.
+
+Use the `v2` models below with `--app todo` to see a fine-tuned demo, fetch a base starter for
+Tier 1 or Tier 2 on another app, or fine-tune a base model from Hugging Face for Tier 3
 (`docs/fine-tuning-guide.md`).
 
 Model weights are not in the wheel. Install the `model` extra, then fetch an artifact. It downloads

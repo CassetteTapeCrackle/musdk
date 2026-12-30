@@ -259,7 +259,7 @@ def _refusal(app: App, session: Session, arg_name: str) -> str:
         app.run(trial, session.pending.tool, session.pending.args)
     except AppError as error:
         return str(error)
-    except Exception:  # noqa: BLE001  # only a clear AppError refuses; confirm reports anything else
+    except (ValueError, TypeError):
         return ""
     return ""
 

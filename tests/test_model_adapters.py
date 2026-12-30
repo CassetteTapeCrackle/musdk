@@ -79,6 +79,15 @@ def test_laya_train_names_the_missing_key():
         adapters.get_model_adapter("laya").train_command({"data": "rows", "out": "ck"}, "py")
 
 
+def test_laya_train_allows_explicit_command_override_and_rejects_bad_command():
+    laya = adapters.get_model_adapter("laya")
+    assert laya.train_command({"command": ["train", "--x"]}, "py") == ["train", "--x"]
+    assert laya.train_command({"data": "rows", "base": "base", "out": "ck", "command": ["mine"]},
+                              "py") == ["mine"]
+    with pytest.raises(ValueError, match=r"train\.command"):
+        laya.train_command({"command": "train"}, "py")
+
+
 def test_crivo_commands():
     crivo = adapters.get_model_adapter("crivo")
     assert crivo.rows_command(Path("ex.jsonl"), Path("rows"), 0.2, "py")[1:3] == [
@@ -153,14 +162,23 @@ def test_a_plugin_that_fails_to_import_stops_the_cli_loudly(tmp_path):
     assert "no_such_model_plugin" in result.stderr
 
 
-def test_a_plugin_that_fails_to_import_is_named_in_a_runtime_error(tmp_path):
+def test_a_plugin_that_fails_to_import_is_named_in_a_plugin_load_error(tmp_path, monkeypatch):
+    from musdk.contract.registry import PluginLoadError
+
+    assert adapters.PluginLoadError is PluginLoadError
+    assert issubclass(PluginLoadError, RuntimeError)
     result = _musdk(tmp_path, "apps", env_models="no_such_model_plugin")
-    assert "RuntimeError" in result.stderr
+    assert result.returncode != 0
     assert "MUSDK_MODELS" in result.stderr and "'no_such_model_plugin'" in result.stderr
+    monkeypatch.setenv("MUSDK_MODELS", "no_such_model_plugin")
+    with pytest.raises(PluginLoadError, match="MUSDK_MODELS.*'no_such_model_plugin'"):
+        adapters._load_plugins()
 
 
 def test_a_failing_entry_point_plugin_names_the_entry_point(monkeypatch):
     import importlib.metadata
+
+    from musdk.contract.registry import PluginLoadError
 
     class Broken:
         name = "broken-plugin"
@@ -170,5 +188,5 @@ def test_a_failing_entry_point_plugin_names_the_entry_point(monkeypatch):
             raise ImportError("boom")
 
     monkeypatch.setattr(importlib.metadata, "entry_points", lambda group: [Broken()])
-    with pytest.raises(RuntimeError, match=r"'broken-plugin'.*'broken_pkg\.models:register'.*boom"):
+    with pytest.raises(PluginLoadError, match=r"'broken-plugin'.*'broken_pkg\.models:register'.*boom"):
         adapters._load_plugins()

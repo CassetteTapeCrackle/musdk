@@ -57,7 +57,7 @@ class StageRecord:
 
 
 _PATH_KEYS = frozenset({"workdir", "splits", "files", "file", "input", "inputs", "out", "out_dir", "outputs",
-                        "data", "eval_data", "stage2_data", "checkpoint", "calibration", "known_cases",
+                        "data", "eval_data", "stage2_data", "base", "checkpoint", "calibration", "known_cases",
                         "champion", "command", "options", "model"})
 
 

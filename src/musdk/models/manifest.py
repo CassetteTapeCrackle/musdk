@@ -50,6 +50,7 @@ class ModelEntry:
     archive_sha256: str
     url: str | None
     files: dict[str, str]
+    app: str | None = None
 
     @property
     def size(self) -> int:
@@ -59,12 +60,16 @@ class ModelEntry:
 def _entry(raw: dict[str, object]) -> ModelEntry:
     archive = raw["archive"]
     assert isinstance(archive, dict)
+    raw_app = raw.get("app")
+    if raw_app is not None and not isinstance(raw_app, str):
+        raise ModelFetchError(f"{raw.get('name', 'manifest entry')}: app must be a string or null")
     return ModelEntry(
         name=str(raw["name"]), family=str(raw["family"]), backend=str(raw["backend"]),
         description=str(raw["description"]), license=str(raw["license"]),
         license_note=str(raw.get("license_note", "")), calibration=raw.get("calibration"),  # type: ignore[arg-type]
         status=str(raw["status"]), archive_name=str(archive["name"]), archive_size=int(archive["size"]),
         archive_sha256=str(archive["sha256"]), url=archive.get("url"), files=dict(raw["files"]),  # type: ignore[arg-type]
+        app=raw_app,
     )
 
 

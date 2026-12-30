@@ -31,8 +31,19 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Protocol
 
 from musdk.eval.folds import ensure_not_heldout
+
+EncodedItem = tuple[list[int], list[int], int, list[float]]
+
+
+class TokenizerLike(Protocol):
+    cls_token_id: int
+    sep_token_id: int
+    opt_id: int
+
+    def encode(self, text: str) -> list[int]: ...
 
 INSTALL_HINT = "install the training extra first: pip install 'musdk-ai[train]'"
 QUESTION_TYPES = {"noul": 0, "choice": 1}
@@ -118,7 +129,7 @@ def load_rows(path: Path) -> list[dict[str, object]]:
     return rows
 
 
-def encode_row(tok, row: dict[str, object], max_length: int) -> tuple[list[int], list[int], int, list[float]] | None:
+def encode_row(tok: TokenizerLike, row: dict[str, object], max_length: int) -> EncodedItem | None:
     """Token ids, option marker positions, question type id and target; None if the row cannot fit.
 
     Same layout as crivo_onnx.encode_question. Only the state is cut when the sequence is too long.
@@ -137,7 +148,8 @@ def encode_row(tok, row: dict[str, object], max_length: int) -> tuple[list[int],
     return ids, positions, QUESTION_TYPES[str(row["type"])], list(row["target"])
 
 
-def encode_rows(tok, rows: list[dict[str, object]], max_length: int) -> tuple[list[tuple], int]:
+def encode_rows(tok: TokenizerLike, rows: list[dict[str, object]],
+                max_length: int) -> tuple[list[EncodedItem], int]:
     """Encode every row that fits; returns the items and how many rows were skipped."""
     items = [item for item in (encode_row(tok, row, max_length) for row in rows) if item is not None]
     return items, len(rows) - len(items)
@@ -175,7 +187,8 @@ def learning_rate_factor(step: int, total: int) -> float:
     return max(0.0, (total - step) / max(1, total - warmup))
 
 
-def plan_report(args: argparse.Namespace, train_rows: list[dict], eval_rows: list[dict] | None,
+def plan_report(args: argparse.Namespace, train_rows: list[dict[str, object]],
+                eval_rows: list[dict[str, object]] | None,
                 config: dict[str, object]) -> dict[str, object]:
     micro = math.ceil(len(train_rows) / args.batch_size) * args.epochs
     return {
@@ -204,7 +217,7 @@ def plan_report(args: argparse.Namespace, train_rows: list[dict], eval_rows: lis
 # Training (imports torch lazily)
 # ---------------------------------------------------------------------------------------------
 
-def import_training_stack() -> tuple[object, Callable, Callable, object]:
+def import_training_stack() -> tuple[Any, Callable[..., Any], Callable[..., Any], Any]:
     """torch, safetensors load/save and the tokenizers class, or ImportError with an install hint."""
     try:
         import torch
@@ -218,7 +231,7 @@ def import_training_stack() -> tuple[object, Callable, Callable, object]:
 class CrivoTokenizer:
     """[CLS]/[SEP]/[OPT] ids and plain encoding, matching crivo_onnx._Tok."""
 
-    def __init__(self, tokenizer_cls, base: Path, decision: dict[str, object]):
+    def __init__(self, tokenizer_cls: Any, base: Path, decision: dict[str, object]) -> None:
         self._tok = tokenizer_cls.from_file(str(base / "tokenizer.json"))
         self._tok.no_truncation()
         self.cls_token_id = self._tok.token_to_id("[CLS]")
@@ -237,7 +250,8 @@ class CrivoTokenizer:
         return self._tok.encode(text, add_special_tokens=False).ids if text else []
 
 
-def load_base_model(torch, load_file, base: Path, config: dict[str, object]):
+def load_base_model(torch: Any, load_file: Callable[[str], dict[str, Any]], base: Path,
+                    config: dict[str, object]) -> Any:
     """The base DecisionModel (from the checkpoint's own model.py) with its weights loaded."""
     from transformers import ModernBertConfig, ModernBertModel
 
@@ -255,7 +269,8 @@ def load_base_model(torch, load_file, base: Path, config: dict[str, object]):
     return model
 
 
-def collate(torch, items: list[tuple], pad_id: int, pad_multiple: int = 16) -> dict[str, object]:
+def collate(torch: Any, items: list[EncodedItem], pad_id: int,
+            pad_multiple: int = 16) -> dict[str, Any]:
     """Pad encoded items into the tensors DecisionModel.forward takes, plus the target."""
     count = len(items)
     length = -(-max(len(ids) for ids, *_ in items) // pad_multiple) * pad_multiple
@@ -276,18 +291,19 @@ def collate(torch, items: list[tuple], pad_id: int, pad_multiple: int = 16) -> d
             "opt_mask": option_mask, "qtype": qtype, "target": target}
 
 
-def soft_cross_entropy(torch, logits, target, mask):
+def soft_cross_entropy(torch: Any, logits: Any, target: Any, mask: Any) -> Any:
     """Per-row cross-entropy of the option softmax against a soft target."""
     log_probs = logits.log_softmax(-1)
     return -(target * torch.where(mask, log_probs, torch.zeros_like(log_probs))).sum(-1)
 
 
-def _forward(model, batch):
+def _forward(model: Any, batch: dict[str, Any]) -> Any:
     return model(batch["input_ids"], batch["attention_mask"], batch["opt_positions"],
                  batch["opt_mask"], batch["qtype"])
 
 
-def evaluate(torch, model, items: list[tuple], pad_id: int, device: str, batch_size: int) -> dict[str, float]:
+def evaluate(torch: Any, model: Any, items: list[EncodedItem], pad_id: int, device: str,
+             batch_size: int) -> dict[str, float]:
     """Mean soft cross-entropy and top-1 accuracy (argmax against the target's argmax)."""
     model.eval()
     loss_sum, hits = 0.0, 0
@@ -301,7 +317,8 @@ def evaluate(torch, model, items: list[tuple], pad_id: int, device: str, batch_s
     return {"loss": loss_sum / len(items), "accuracy": hits / len(items)}
 
 
-def fit(torch, model, train_items: list[tuple], eval_items: list[tuple] | None, *, pad_id: int, device: str,
+def fit(torch: Any, model: Any, train_items: list[EncodedItem],
+        eval_items: list[EncodedItem] | None, *, pad_id: int, device: str,
         epochs: int, batch_size: int, grad_accum: int, lr: float, seed: int, log_every: int = 50,
         log: Callable[[str], None] = print) -> dict[str, object]:
     """AdamW with gradient accumulation, linear warmup/decay and gradient clipping."""
@@ -353,7 +370,8 @@ def fit(torch, model, train_items: list[tuple], eval_items: list[tuple] | None, 
     return {"steps": step, "epoch_loss": epoch_loss, "eval": eval_history}
 
 
-def save_checkpoint(torch, save_file, model, base: Path, out: Path) -> None:
+def save_checkpoint(torch: Any, save_file: Callable[[dict[str, Any], str], None], model: Any,
+                    base: Path, out: Path) -> None:
     """Write model.safetensors and copy the files `CrivoBackend` and `musdk build-onnx` read."""
     out.mkdir(parents=True, exist_ok=True)
     state = {name: tensor.detach().to(torch.float32).contiguous().cpu()
@@ -364,7 +382,7 @@ def save_checkpoint(torch, save_file, model, base: Path, out: Path) -> None:
             shutil.copy2(base / name, out / name)
 
 
-def resolve_device(torch, requested: str) -> str:
+def resolve_device(torch: Any, requested: str) -> str:
     if requested != "auto":
         return requested
     if torch.cuda.is_available():
@@ -374,8 +392,12 @@ def resolve_device(torch, requested: str) -> str:
     return "cpu"
 
 
-def run_finetune(args: argparse.Namespace, train_rows: list[dict], eval_rows: list[dict] | None,
+def run_finetune(args: argparse.Namespace, train_rows: list[dict[str, object]],
+                 eval_rows: list[dict[str, object]] | None,
                  config: dict[str, object]) -> dict[str, object]:
+    for path in (args.data, args.eval_data, args.base, args.out):
+        if path is not None:
+            ensure_not_heldout(path)
     torch, load_file, save_file, tokenizer_cls = import_training_stack()
     random.seed(args.seed)
     torch.manual_seed(args.seed)

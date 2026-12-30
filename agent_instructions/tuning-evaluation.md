@@ -6,11 +6,15 @@ You own fine-tune runs, calibration configs, eval reports and the promotion deci
 
 1. Write a recipe (schema in `docs/sdk-guide.md`, section 6). Set `"model_adapter": "laya"` or
    `"model_adapter": "crivo"` so the adapter builds the rows, train and ONNX commands.
-   - `laya`: fill `train.data`, `train.base`, `train.out` and optionally `train.device`. The
-     bundled trainer runs. Do not rely on `epochs`, `encoder_lr`, `eval_data`, `stage2_data` or
-     `train.command` here: the adapter ignores them.
-   - `crivo`: there is no bundled trainer. Put your exact fine-tune command in `train.command` (a
-     non-empty list of strings). The run fails without it.
+   - `laya`: fill `train.data`, `train.base`, `train.out` and optional settings (`device`, `epochs`,
+     `encoder_lr`, `head_lr`, `eval_data`, `micro_batch`, `grad_accum`, `eval_batch`, `loss`,
+     `seed`, `max_len`, `head_max_len`). Set `train.stage2_data` (with `epochs1`, `epochs2`, `lr1`,
+     `lr2`) to run two-stage fine-tuning (`musdk.tools.finetune_laya_stages`). You can also set an
+     explicit `train.command` (a non-empty list of strings) to override the bundled trainer.
+   - `crivo`: fill `train.data`, `train.base`, `train.out` and optional settings (`device`,
+     `eval_data`, `epochs`, `batch_size`, `lr`, `seed`) to run the bundled PyTorch trainer
+     (`musdk.tools.finetune_crivo`), or set an explicit `train.command` override (a non-empty list
+     of strings) to run another trainer.
    - A recipe without `model_adapter` still runs `train.command` as a legacy fallback. Prefer an
      adapter.
 2. For a third-party app, export `MUSDK_APPS=<module>` (or install the package with its
@@ -47,9 +51,13 @@ in your installed version.
 - Fit calibration on a different split from the one you gate on when folds exist: fit on the
   `calibration` fold, gate on `validation` or `stress`.
 - Name the gate's primary splits `validation` or `stress`: the gate needs at least one in both
-  reports, and only a primary split can show the required win. A split named `dev` is gated too,
-  but as a safety check: it must be present in both reports with the same request ids, it may not
-  add wrong actions, and no category floor may drop. It cannot carry the promotion by itself.
+  reports, and only a primary split can show the required win. When a `validation` or `stress` split
+  is present, a `dev` split is reported in the gate details without blocking the gate (and cannot
+  carry the promotion by itself).
+- In compression mode (`--mode compression` or `--max-accuracy-drop N`), the `complete_single`
+  category floor honors the bounded accuracy drop so a candidate within its drop budget does not
+  fail spuriously on `complete_single`, while `impossible` decline and `missing_value` ask floors
+  remain strict. Add a real disk, latency or memory metric to both reports before gating.
 - A run that fails the gate is a result. Record it, do not delete it.
 - Before a long run (fine-tune, ONNX build), say how long and how much memory it needs, and wait
   for a go.

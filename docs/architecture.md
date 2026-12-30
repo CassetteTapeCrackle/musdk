@@ -83,6 +83,8 @@ hashes and measured metrics of every stage. See [fine-tuning-guide.md](fine-tuni
 - State is immutable. `run` returns a new state and raises `AppError` for a rejected call, and it is
   pure: it has no side effects, because the reasoning layer runs it speculatively.
 - Weights and generated data stay out of version control.
-- A sealed test set stays sealed: the CLI commands refuse a path with a `heldout` segment. Tools you
-  run directly with `python -m musdk.tools.NAME` do not all check, so keep the folder out of their
-  arguments.
+- A sealed test set stays sealed: `ensure_not_heldout` refuses any path that names or resolves into
+  a `heldout` or `held-out` folder. The CLI commands, library evaluation calls (`musdk.eval`) and
+  the standalone tool modules (`build_training_mix`, `export_laya_training`,
+  `export_crivo_training`, `finetune_laya`, `finetune_laya_stages`, `finetune_crivo`) all enforce
+  it.

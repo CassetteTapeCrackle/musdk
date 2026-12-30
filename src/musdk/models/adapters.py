@@ -3,8 +3,8 @@
 An adapter names one model family and builds the argv lists for its rows export, its training run and
 its ONNX build. Laya and Crivo are registered here. Another family registers its own adapter with
 ``register_model_adapter`` from a module listed in MUSDK_MODELS (comma separated) or from an
-"musdk.models" entry point. A plugin that fails to load stops the load with a RuntimeError that names
-the plugin source and module.
+"musdk.models" entry point. A plugin that fails to load stops the load with a PluginLoadError that
+names the plugin source and module.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from musdk.contract.registry import PluginLoadError
 
 _DEFAULT_BLOCK_SIZE = 32
 _DEFAULT_ACCURACY_LEVEL = 4
@@ -95,9 +97,21 @@ _LAYA_STAGES_FLAGS = {
 _LAYA_SINGLE_STAGE_ONLY = ("epochs", "encoder_lr", "head_lr", "eval_data")
 
 
+def _explicit_train_command(train: Mapping[str, object]) -> list[str] | None:
+    command = train.get("command")
+    if command is None:
+        return None
+    if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
+        raise ValueError("train.command must be a non-empty list of strings")
+    return list(command)
+
+
 def _laya_train_command(train: Mapping[str, object], python: str) -> list[str]:
-    """finetune_laya, or finetune_laya_stages (train.data is stage 1) when train.stage2_data is set."""
-    _require_keys("laya", train)
+    """An explicit train.command wins; otherwise finetune_laya, or finetune_laya_stages when stage2_data is set."""
+    explicit = _explicit_train_command(train)
+    if explicit is not None:
+        return explicit
+    _require_keys("laya", train, " (or set train.command to your own trainer)")
     if train.get("stage2_data") is None:
         return [python, *_tool("finetune_laya"), "--data", str(train["data"]), "--base", str(train["base"]),
                 "--out", str(train["out"]), *_forward(train, _LAYA_TRAIN_FLAGS)]
@@ -118,11 +132,9 @@ _CRIVO_TRAIN_FLAGS = {
 
 def _crivo_train_command(train: Mapping[str, object], python: str) -> list[str]:
     """An explicit train.command wins (its own interpreter); otherwise the bundled finetune_crivo."""
-    command = train.get("command")
-    if command is not None:
-        if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
-            raise ValueError("train.command must be a non-empty list of strings")
-        return list(command)
+    explicit = _explicit_train_command(train)
+    if explicit is not None:
+        return explicit
     _require_keys("crivo", train, " (or set train.command to your own trainer)")
     return [python, *_tool("finetune_crivo"), "--data", str(train["data"]), "--base", str(train["base"]),
             "--out", str(train["out"]), *_forward(train, _CRIVO_TRAIN_FLAGS)]
@@ -167,13 +179,13 @@ register_model_adapter(ModelAdapter(
 def _load_plugins() -> None:
     """Import the modules named in MUSDK_MODELS and load the "musdk.models" entry points;
     each registers its adapter with register_model_adapter. A loaded entry point that is callable is called.
-    A plugin that fails raises a RuntimeError naming where it came from."""
+    A plugin that fails raises a PluginLoadError naming where it came from."""
     for module in filter(None, (name.strip() for name in os.environ.get("MUSDK_MODELS", "").split(","))):
         try:
             importlib.import_module(module)
         except Exception as error:
-            raise RuntimeError(f"model plugin from MUSDK_MODELS failed to load: module {module!r}: "
-                               f"{type(error).__name__}: {error}") from error
+            raise PluginLoadError(f"model plugin from MUSDK_MODELS failed to load: module {module!r}: "
+                                  f"{type(error).__name__}: {error}") from error
     from importlib.metadata import entry_points
 
     for plugin in entry_points(group="musdk.models"):
@@ -182,8 +194,10 @@ def _load_plugins() -> None:
             if callable(loaded):
                 loaded()
         except Exception as error:
-            raise RuntimeError(f"model plugin from the 'musdk.models' entry point {plugin.name!r} failed to load: "
-                               f"module {plugin.value!r}: {type(error).__name__}: {error}") from error
+            raise PluginLoadError(
+                f"model plugin from the 'musdk.models' entry point {plugin.name!r} failed to load: "
+                f"module {plugin.value!r}: {type(error).__name__}: {error}"
+            ) from error
 
 
 _load_plugins()

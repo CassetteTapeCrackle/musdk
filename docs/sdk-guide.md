@@ -174,8 +174,11 @@ Pick the cheapest tier that meets the gate.
 3. **App fine-tune.** Teacher data, decision-example export, fine-tune, calibrate, gate, then build
    the ONNX artifact. This is the path the to-do example models took (section 7 lists them).
 
-Before tier 3 you need a base model and the extras that run it (section 4.1). The two published
-ONNX artifacts are not base models: they are fine-tuned for the `todo` app only.
+For tier 1 and tier 2 on a new app, fetch a general base ONNX starter (`laya-base-onnx-int8` or
+`crivo-68m-base-onnx-int8`, published on `v0.1.0a2`) with `musdk models fetch` and fit calibration on
+your dev set. The two `v0.1.0a1` ONNX artifacts (`laya-v2-pruned2-onnx-int8` and
+`crivo-68m-v2-onnx-int8`) are example fine-tunes for the `todo` app only. For tier 3, download a
+base PyTorch checkpoint from Hugging Face and install the `train` extra (section 4.1).
 
 ## 4. Command reference
 
@@ -209,10 +212,12 @@ python -c "from huggingface_hub import snapshot_download; snapshot_download('tar
 ```
 
 `models/laya-base` and `models/crivo-base` are the paths the examples below use for `--base`. The
-`laya` and `crivo` backends pin a known revision of these repositories when they load them. There
-is no general-purpose ONNX starter model in the manifest: until you fine-tune and build your own
-(section 8), a new app runs on `lexical` (a word-overlap baseline: it solves 0 of the 14 bundled
-table requests), on a base model through the PyTorch backends, or on a Tier 3 build.
+`laya` and `crivo` backends pin a known revision of these repositories when they load them. For
+CPU-only Tier 1 and Tier 2 runs without PyTorch, the manifest also publishes two general base ONNX
+starters (`laya-base-onnx-int8`, Apache-2.0, and `crivo-68m-base-onnx-int8`, CC-BY-NC-4.0, on
+`v0.1.0a2`) alongside the two `todo`-only example fine-tunes (`v0.1.0a1`). See section 7 and
+[models.md](models.md). The `lexical` backend is a word-overlap baseline (it solves 0 of the 14
+bundled table requests).
 
 Exit codes: `0` success, `1` a failed check, gate or command, `2` a usage error. `--json` prints the
 machine-readable report. `--out PATH` writes it to a file.
@@ -288,9 +293,10 @@ musdk serve --backend laya-onnx \
 
 **Table app.** The same commands take `--app table` with `$DATA/table/requests.json`. Today the table
 app has no teacher batches or fine-tuned model, so it stops at tier 2: `check`, `eval` and
-`calibrate` with a general backend. The lexical baseline solves 0 of its 14 requests and the two
-published ONNX models are fine-tuned for `todo` only, so a working table agent still needs a base
-model fine-tuned on table data (section 4.1).
+`calibrate` with a general backend such as a base ONNX starter (`laya-base-onnx-int8` or
+`crivo-68m-base-onnx-int8`). The lexical baseline solves 0 of its 14 requests, and the two `v2`
+ONNX models (`laya-v2-pruned2-onnx-int8`, `crivo-68m-v2-onnx-int8`) are fine-tuned for `todo` only.
+For tier 3, fine-tune a base model on table data (section 4.1).
 
 **A third app.** Write a module that calls `register_app(spec)` with the hooks it needs, name it in
 `MUSDK_APPS` or an `musdk.apps` entry point (section 2), and add
@@ -314,9 +320,10 @@ Each stage is a list of explicit commands. The `musdk` stages run in process wit
 you would type. The `mix`, `rows` and `train` stages run subprocesses. A recipe that sets
 `model_adapter` lets the adapter build the `rows` and `train` commands. A recipe without it keeps
 the old behavior: `train.command` is the exact fine-tune invocation. Laya and Crivo are the shipped
-adapters and the to-do recipe is the reference. Both have a bundled trainer (`finetune_laya.py`,
-`finetune_crivo.py`). A Crivo recipe may still set `train.command` to run any other trainer, and a
-missing `data`, `base` or `out` is a clean stage error, with the provenance still written.
+adapters and the to-do recipe is the reference. Both have a bundled trainer (`finetune_laya.py` and
+`finetune_laya_stages.py` for Laya, `finetune_crivo.py` for Crivo). Either adapter also accepts an
+explicit `train.command` override to run any other trainer, and a missing `data`, `base` or `out`
+is a clean stage error, with the provenance still written.
 
 Schema, with every key in use:
 
@@ -380,7 +387,7 @@ Schema, with every key in use:
 | `known_cases.files`, `known_cases.out` | for known-cases | Labelled datasets in, known-case JSON out; feed `eval.known_cases` |
 | `mix.input`, `mix.out`, `mix.options` | for mix | Decision examples in, deduplicated and balanced JSONL out; `options` are extra `build_training_mix.py` flags |
 | `rows.input`, `rows.out_dir`, `rows.val_fraction`, `rows.adapter` | for rows | The adapter writes its training rows; `adapter` overrides `model_adapter` |
-| `train.data`, `train.base`, `train.out`, `train.device` | for train with an adapter | The adapter builds the fine-tune command (`finetune_laya` or `finetune_crivo`; Crivo also forwards `eval_data`, `epochs`, `batch_size`, `lr` and `seed`); `train.outputs` lists extra outputs |
+| `train.data`, `train.base`, `train.out`, `train.device` | for train with an adapter | The adapter builds the fine-tune command (`finetune_laya`, `finetune_laya_stages` when `stage2_data` is set, or `finetune_crivo`). Laya forwards optional `epochs`, `encoder_lr`, `head_lr`, `eval_data`, `micro_batch`, `grad_accum`, `eval_batch`, `loss`, `seed`, `max_len`, `head_max_len` (or `epochs1`, `epochs2`, `lr1`, `lr2` with `stage2_data`). Crivo forwards `eval_data`, `epochs`, `batch_size`, `lr` and `seed`. Both adapters also accept `train.command` as an override; `train.outputs` lists extra outputs |
 | `train.command`, `train.outputs` | for train without an adapter | Exact command list; outputs are recorded, not checked |
 | `calibrate.file`, `calibrate.max_wrong_actions` | for calibrate | Writes `<workdir>/calibration.json`, which eval then uses |
 | `eval.splits` | for eval | Split name to dataset; each writes `<workdir>/eval-<split>.json`, combined into `<workdir>/report.json` |
@@ -388,10 +395,8 @@ Schema, with every key in use:
 | `onnx.adapter` (legacy `onnx.family`), `onnx.checkpoint`, `onnx.out`, `onnx.block_size`, `onnx.accuracy_level`, `onnx.keep_work` | for build-onnx | Builds the artifact and its `checksums.json`; the adapter defaults to `model_adapter` |
 
 Name the gate's primary splits `validation` or `stress`: the gate needs at least one of them in both
-reports. A split named `dev` is a secondary split. It is still compared: its record ids must match,
-its wrong actions may not rise and its category floors may not drop, and a missing metric fails it
-too. Only the accuracy-drop limit and the 2-point win apply to the primary splits. Section 9 has the
-rules.
+reports. A split named `dev` is reported in the gate details without blocking the gate when a
+`validation` or `stress` split is present. Section 9 has the rules.
 
 A runnable recipe with no model is bundled (`musdk resources recipes`). Its dataset paths use the
 `$MUSDK_DATA`, `$MUSDK_CONFIGS` and `$MUSDK_EXAMPLES` tokens, which a recipe may use anywhere and which
@@ -405,7 +410,8 @@ musdk pipeline --recipe "$(musdk resources recipes)/todo-smoke.json" --only chec
 
 The run writes `<workdir>/provenance.json`:
 
-- `recipe`, `recipe_sha256`, `name`, `app`, `backend`, `model`, `git_commit`, `python`.
+- `recipe`, `recipe_sha256`, `name`, `app`, `backend`, `model`, `model_adapter`, `environment`
+  (`MUSDK_APPS`, `MUSDK_BACKENDS`, `MUSDK_MODELS`), `git_commit`, `python`.
 - `started_at`, `finished_at` and `status` (`ok` or `failed`).
 - `inputs`: sha256 of each dataset, calibration, known-case and champion file.
 - `stages`: per stage, the `status` (`ok`, `failed`, `skipped`, `not run`), the exact `commands`,
@@ -417,12 +423,19 @@ PASS or FAIL with reasons for gate.
 
 ## 7. Model artifacts and checksums
 
-`musdk models list` shows two published artifacts, `crivo-68m-v2-onnx-int8` and
-`laya-v2-pruned2-onnx-int8`. Both are example fine-tunes for the `todo` app: they were trained, calibrated and gated on the
-to-do data only. They are not general-purpose starters. On another app they pick wrong actions (an
-audit run of Crivo on a third-party expense app deleted the wrong item without asking). Their calibration files (`laya-v2.json`, `crivo-68m-v2.json`)
-belong to them and to the `todo` dev set. For your own app, use them to try the runtime, then build
-your own from a base model (section 4.1).
+`musdk models list` shows four published ONNX artifacts:
+
+- **General base starters (`v0.1.0a2`):** `laya-base-onnx-int8` (Apache-2.0) and
+  `crivo-68m-base-onnx-int8` (CC-BY-NC-4.0). These are un-fine-tuned ONNX starters for Tier 1 and
+  Tier 2 calibration on any new app.
+- **To-do example fine-tunes (`v0.1.0a1`):** `laya-v2-pruned2-onnx-int8` and
+  `crivo-68m-v2-onnx-int8`. These were trained, calibrated and gated on the `todo` app only, and
+  their calibration files (`laya-v2.json`, `crivo-68m-v2.json`) belong to them and to the `todo` dev
+  set. Do not run the `v2` models on another app: they pick wrong actions out of domain (an audit
+  run of Crivo `v2` on a third-party expense app deleted the wrong item without asking).
+
+For Tier 3 on your own app, fine-tune a base PyTorch checkpoint from Hugging Face and build your own
+ONNX artifact (sections 4.1 and 8).
 
 Weights stay out of git. The ONNX backends load a directory with this layout
 (`musdk/models/artifacts.py` holds the list `musdk doctor` checks):
@@ -466,11 +479,14 @@ musdk build-onnx --family crivo --checkpoint models/finetuned/crivo-68m-v2 \
 `musdk gate` applies `musdk/tools/promotion_gate.py` to two reports written by `musdk eval --split NAME
 --out FILE`. An `eval` report without `--split` counts as the primary split `validation`.
 
-- **Every split in both reports** (including `dev`): the same request ids, no more wrong actions than
-  the champion, and no drop of the category floors (`impossible` decline rate, `missing_value` ask
-  rate, `complete_single` success rate). `ece` and `brier` may not be worse by more than 0.01 and
-  latency may not exceed 1.2 times the champion, when a report carries them. A metric present on
+- **Gated splits** (`validation`, `stress`, and any other non-`dev` split in both reports): the same
+  request ids, no more wrong actions than the champion, and no drop of the category floors
+  (`impossible` decline rate, `missing_value` ask rate, and `complete_single` success rate, with
+  compression mode's bounded allowance below). `ece` and `brier` may not be worse by more than 0.01
+  and latency may not exceed 1.2 times the champion, when a report carries them. A metric present on
   one side only fails the split.
+- **Secondary `dev` split:** when at least one primary split (`validation` or `stress`) is present
+  in both reports, a `dev` split is reported in the gate details without blocking the gate.
 - **Primary splits** (`validation`, `stress`): at least one must exist in both reports. Success may
   not drop by more than 1 request (strict) or 2 requests (compression, or N with
   `--max-accuracy-drop`).
@@ -479,8 +495,9 @@ musdk build-onnx --family crivo --checkpoint models/finetuned/crivo-68m-v2 \
   allowed only if a disk, latency or memory metric got better. `eval` does not write those metrics.
   Add them to both reports yourself (for example `disk_mb`, `latency_ms`, `peak_rss_mb`, top level or
   per split) before you gate, otherwise the mode fails with "requires a real improvement". The
-  category floors still apply, so a compressed model may not give up any `complete_single`
-  success, `impossible` decline or `missing_value` ask.
+  `complete_single` floor honors the same bounded drop so a candidate within its allowed request
+  drop does not fail spuriously on `complete_single`, while the `impossible` decline and
+  `missing_value` ask safety floors still cannot drop.
 
 Promote a model only on a PASS. The full gate rules are in
 [fine-tuning-guide.md](fine-tuning-guide.md), section 9.
@@ -488,13 +505,14 @@ Promote a model only on a PASS. The full gate rules are in
 ## 10. Sealed test sets
 
 A sealed test set is a final exam: no model, prompt, threshold or choice may have seen it.
-`musdk` backs that rule with a guard. Every dataset, recipe and tool path with a `heldout` segment
-is refused by the commands `check`, `eval`, `calibrate`, `export`, `known-cases`, `teacher
---validate`, `gate` and `pipeline`. The guard is a path check on the folder name `heldout`
-(lowercase). Tools you run directly with `python -m musdk.tools.NAME` (the row exporters and the
-fine-tune scripts in particular) take whatever path you give them, so never point one at a sealed
-folder. Keep the sealed set in a folder named `heldout/` and out of every tuning step. Tune on dev
-folds and stress sets only, and run the sealed set once, by hand, after every gate has passed.
+`musdk` backs that rule with `ensure_not_heldout`, a path guard that refuses any path that names or
+resolves into a `heldout` or `held-out` folder (case-insensitive). Every dataset, recipe and tool
+path is checked by the CLI commands (`check`, `eval`, `calibrate`, `export`, `known-cases`,
+`teacher --validate`, `gate`, `pipeline`), by library evaluation calls (`musdk.eval`), and by the
+standalone tool modules (`build_training_mix`, `export_laya_training`, `export_crivo_training`,
+`finetune_laya`, `finetune_laya_stages`, `finetune_crivo`). Keep the sealed set in a folder named
+`heldout/` and out of every tuning step. Tune on dev folds and stress sets only, and run the sealed
+set once, by hand, after every gate has passed.
 
 ## 11. Step 4: embed the agent in a Python app
 

@@ -3,9 +3,10 @@
 A report either contains a records list (with id, task_success, wrong_actions and outcome) or a
 splits object mapping split names to such reports. --split names a top-level records report when it
 has no split field. Strict mode requires an accuracy win; compression mode allows a configured
-accuracy drop when a disk, latency or memory metric improves (musdk eval does not write those
-metrics, so add them to both reports). A dev split is reported but never blocks the gate when a
-validation or stress split is present. Exits non-zero and prints FAIL reasons when any gate fails.
+accuracy drop when a disk, latency or memory metric improves (musdk eval writes latency stats;
+add disk or memory metrics to both reports when gating on size or RAM). A dev split is reported
+but never blocks the gate when a validation or stress split is present. Exits non-zero and prints
+FAIL reasons when any gate fails.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from musdk.eval.folds import ensure_not_heldout
 CALIBRATION_METRICS = ("ece", "brier")
 LATENCY_METRICS = ("question_latency_ms", "request_latency_ms", "latency_ms", "mean_latency_ms",
                    "latency_mean_ms", "latency_median_ms", "mean_latency_s", "latency_s", "latency")
+LATENCY_SUMMARY_KEYS = ("mean_ms", "p95_ms")
 DISK_METRICS = ("disk_mb", "disk_size_mb", "disk_bytes", "disk", "rss_mb")
 MEMORY_METRICS = ("peak_rss_mb", "memory_mb", "peak_memory_mb", "ram_mb")
 CALIBRATION_TOLERANCE = 0.01
@@ -185,6 +187,41 @@ def _compare_metric(split_name: str, key: str, champion_value: object | None,
     details.append(f"split {split_name!r}: {key} {candidate_number:g} vs {champion_number:g}")
 
 
+def _compare_latency_metric(split_name: str, key: str, champion_value: object | None,
+                            candidate_value: object | None, *, failures: list[str],
+                            details: list[str], improvements: list[str]) -> None:
+    if isinstance(champion_value, Mapping) or isinstance(candidate_value, Mapping):
+        if champion_value is None or candidate_value is None:
+            side = "candidate" if candidate_value is None else "champion"
+            failures.append(f"split {split_name!r}: {side} is missing metric {key!r}")
+            return
+        if not (isinstance(champion_value, Mapping) and isinstance(candidate_value, Mapping)):
+            failures.append(f"split {split_name!r}: metric {key!r} must have the same shape on both sides")
+            return
+        if champion_value.get("decisions") == 0 or candidate_value.get("decisions") == 0:
+            details.append(f"split {split_name!r}: {key} skipped (0 timed decisions)")
+            return
+        present = [subkey for subkey in LATENCY_SUMMARY_KEYS
+                   if subkey in champion_value or subkey in candidate_value]
+        if not present:
+            failures.append(
+                f"split {split_name!r}: metric {key!r} mapping must contain at least one of "
+                f"{', '.join(LATENCY_SUMMARY_KEYS)}"
+            )
+            return
+        for subkey in present:
+            _compare_metric(
+                split_name, f"{key}.{subkey}", champion_value.get(subkey),
+                candidate_value.get(subkey), tolerance=0.0,
+                budget_factor=LATENCY_BUDGET_FACTOR, require_not_increase=False,
+                failures=failures, details=details, improvements=improvements)
+        return
+    _compare_metric(
+        split_name, key, champion_value, candidate_value, tolerance=0.0,
+        budget_factor=LATENCY_BUDGET_FACTOR, require_not_increase=False,
+        failures=failures, details=details, improvements=improvements)
+
+
 def _category_rate(records: Mapping[str, Mapping[str, object]], category: str) -> float | None:
     group = [record for record in records.values() if record["category"] == category]
     if not group:
@@ -263,10 +300,9 @@ def _compare_split(split_name: str, kind: str, champion_split: Mapping[str, obje
             _metric(candidate_split, candidate_top, key), tolerance=CALIBRATION_TOLERANCE,
             budget_factor=None, require_not_increase=False, failures=failures, details=details)
     for key in LATENCY_METRICS:
-        _compare_metric(
+        _compare_latency_metric(
             split_name, key, _metric(champion_split, champion_top, key),
-            _metric(candidate_split, candidate_top, key), tolerance=0.0,
-            budget_factor=LATENCY_BUDGET_FACTOR, require_not_increase=False,
+            _metric(candidate_split, candidate_top, key),
             failures=failures, details=details, improvements=improvements)
     for key in DISK_METRICS:
         _compare_metric(

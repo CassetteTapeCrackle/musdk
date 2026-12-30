@@ -9,10 +9,16 @@ inference time. They need the `model` extra (`numpy`, `onnxruntime`, `tokenizers
   `--model` at a release's `onnx_browser/` folder. It reads the graph file named by `model_file` in
   its `manifest.json`, so the file need not be called `model.onnx`.
 
-The two artifacts `musdk models` installs (`laya-v2-pruned2-onnx-int8`, `crivo-68m-v2-onnx-int8`) are
-example fine-tunes for the `todo` app, not general-purpose models. For your own app, fine-tune a
-base model (`convaiinnovations/laya` or `tardellirs/crivo-68m` from Hugging Face) and build the
-artifact below.
+Four ONNX artifacts are published in `musdk models` ([models.md](models.md)):
+
+- **General base starters (`v0.1.0a2`):** `laya-base-onnx-int8` (Apache-2.0) and
+  `crivo-68m-base-onnx-int8` (CC-BY-NC-4.0), un-fine-tuned ONNX starters for Tier 1 and Tier 2
+  calibration on any new app.
+- **To-do example fine-tunes (`v0.1.0a1`):** `laya-v2-pruned2-onnx-int8` and
+  `crivo-68m-v2-onnx-int8`, fine-tuned and calibrated for the `todo` app only.
+
+For Tier 3 on your own app, fine-tune a base PyTorch model (`convaiinnovations/laya` or
+`tardellirs/crivo-68m` from Hugging Face) and build your own ONNX artifact below.
 
 Both use ONNX Runtime's `com.microsoft.MatMulNBits` weight-only int8 operator, so activations stay
 in fp32. Quantizer settings: Laya block size 64, accuracy level 4. Crivo block size 32, accuracy

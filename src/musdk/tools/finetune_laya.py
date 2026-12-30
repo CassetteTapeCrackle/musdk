@@ -22,6 +22,9 @@ def clamp_eval_batch(batch_size: int, limit: int) -> int:
 
 
 def run_finetune(args: argparse.Namespace) -> dict[str, object]:
+    for path in (args.data, args.eval_data, args.base, args.out):
+        if path is not None:
+            ensure_not_heldout(path)
     try:
         import torch
         from laya import train as laya_train
@@ -86,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.set_defaults(gradient_checkpointing=True)
     args = parser.parse_args(argv)
     try:
-        for path in (args.data, args.eval_data, args.out):
+        for path in (args.data, args.eval_data, args.base, args.out):
             if path is not None:
                 ensure_not_heldout(path)
     except ValueError as error:

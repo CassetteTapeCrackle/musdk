@@ -192,6 +192,29 @@ def test_heldout_paths_are_refused_on_every_option(tmp_path, base_dir):
         assert raised.value.code == 2
 
 
+def test_library_functions_refuse_heldout_paths_directly(tmp_path, base_dir):
+    from types import SimpleNamespace
+
+    from musdk.tools import finetune_laya
+
+    held = tmp_path / "heldout" / "x"
+    with pytest.raises(ValueError, match="heldout"):
+        export_crivo_training.load_examples(held)
+
+    data = write_rows(tmp_path / "train.jsonl", [choice_row()])
+    base_ns = {"data": data, "eval_data": None, "base": base_dir, "out": tmp_path / "out"}
+    for field in ("data", "eval_data", "base", "out"):
+        ns = SimpleNamespace(**{**base_ns, field: held})
+        with pytest.raises(ValueError, match="heldout"):
+            tool.run_finetune(ns, [choice_row()], None, {"hidden_size": 8})
+        with pytest.raises(ValueError, match="heldout"):
+            finetune_laya.run_finetune(ns)
+
+    with pytest.raises(SystemExit) as raised:
+        finetune_laya.main(["--data", str(data), "--base", str(held), "--out", str(tmp_path / "out")])
+    assert raised.value.code == 2
+
+
 def test_invalid_numbers_and_same_out_and_base_are_usage_errors(tmp_path, base_dir):
     for extra in (["--epochs", "0"], ["--batch-size", "0"], ["--grad-accum", "0"], ["--lr", "0"],
                   ["--max-length", "8"]):

@@ -136,6 +136,25 @@ def test_build_onnx_writes_checksums_after_a_successful_build(tmp_path, monkeypa
     assert artifacts.verify_checksums(out_dir) == []
 
 
+def test_build_onnx_excludes_preexisting_stale_files_from_checksums(tmp_path, monkeypatch, capsys):
+    out_dir = tmp_path / "art"
+    out_dir.mkdir()
+    (out_dir / "stale.bin").write_bytes(b"old")
+
+    def fake_build(command, check):
+        for name in artifacts.ARTIFACT_LAYOUTS["crivo-onnx"]:
+            (out_dir / name).write_text(name)
+        (out_dir / "extra_written.json").write_text("{}")
+        return cli.subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_build)
+    assert cli.main(["build-onnx", "--family", "crivo", "--checkpoint", "ck", "--out", str(out_dir)]) == 0
+    recorded = json.loads((out_dir / artifacts.CHECKSUM_FILE).read_text())
+    assert set(recorded) == {*artifacts.ARTIFACT_LAYOUTS["crivo-onnx"], "extra_written.json"}
+    assert "stale.bin" not in recorded
+    assert "stale.bin" in capsys.readouterr().err
+
+
 def test_gate_passes_a_real_win_and_fails_a_tie(tmp_path, capsys):
     champion = _write(tmp_path / "champion.json", _records_report(5))
     better = _write(tmp_path / "better.json", _records_report(8))
@@ -151,12 +170,45 @@ def test_gate_passes_a_real_win_and_fails_a_tie(tmp_path, capsys):
 
 def test_serve_builds_the_agent_from_web_flags(monkeypatch):
     launched = {}
-    monkeypatch.setattr(cli, "launch_web", lambda agent, session: launched.update(agent=agent, session=session))
+    monkeypatch.setattr(
+        cli, "launch_web",
+        lambda agent, session, launch_kwargs=None: launched.update(
+            agent=agent, session=session, launch_kwargs=launch_kwargs),
+    )
     assert cli.main(["serve", "--app", "table", "--lexical"]) == 0
     agent = launched["agent"]
     assert isinstance(agent, Agent)
     assert isinstance(agent.backend, LexicalBackend)
     assert agent.app.name == "table"
+    assert launched["launch_kwargs"] == {"server_name": "127.0.0.1"}
+
+
+def test_serve_forwards_host_and_port_to_gradio_launch(monkeypatch):
+    captured = {}
+
+    class FakePage:
+        def launch(self, **kwargs):
+            captured["page_launch"] = kwargs
+
+    class FakeThemes:
+        @staticmethod
+        def Default(**kwargs):
+            return ("theme", kwargs)
+
+    fake_gradio = type("FakeGradio", (), {"themes": FakeThemes})
+    from musdk.runtime import web
+
+    monkeypatch.setitem(sys.modules, "gradio", fake_gradio)
+    monkeypatch.setattr(web, "build", lambda agent, session_file: FakePage())
+
+    assert cli.main(["serve", "--lexical", "--host", "0.0.0.0", "--port", "8080"]) == 0
+    assert captured["page_launch"]["server_name"] == "0.0.0.0"
+    assert captured["page_launch"]["server_port"] == 8080
+    assert "theme" in captured["page_launch"]
+
+    captured.clear()
+    cli.launch_web(object(), None)
+    assert list(captured["page_launch"]) == ["theme"]
 
 
 def test_model_registry_checksums_detect_changes(tmp_path):
@@ -220,6 +272,10 @@ def test_pipeline_rejects_sealed_test_paths_and_unknown_stages(tmp_path, capsys)
     recipe = _recipe(tmp_path)
     assert cli.main(["pipeline", "--recipe", str(recipe), "--only", "evaluate"]) == 1
     assert "unknown stage" in capsys.readouterr().err
+    assert not (tmp_path / "run").exists()
+    assert cli.main(["pipeline", "--recipe", str(recipe), "--skip", "evaluate"]) == 1
+    assert "unknown stage" in capsys.readouterr().err
+    assert not (tmp_path / "run").exists()
 
 
 def test_pipeline_reports_a_missing_recipe_key_before_running(tmp_path, capsys):
@@ -362,7 +418,7 @@ def test_pipeline_keeps_the_legacy_train_command_and_onnx_family(tmp_path, capsy
 
 
 def test_serve_without_the_demo_extra_names_the_extra(monkeypatch, capsys):
-    def no_gradio(agent, session_file):
+    def no_gradio(agent, session_file, launch_kwargs=None):
         raise ModuleNotFoundError("No module named 'gradio'")
 
     monkeypatch.setattr(cli, "launch_web", no_gradio)
@@ -381,7 +437,7 @@ def _run_cli(*argv: str, env: dict[str, str] | None = None) -> subprocess.Comple
 def test_doctor_lists_the_backend_packages(capsys):
     cli.main(["doctor", "--json"])
     packages = json.loads(capsys.readouterr().out)["packages"]
-    assert {"huggingface_hub", "laya", "gliner2"} <= set(packages)
+    assert {"onnxscript", "huggingface_hub", "laya", "gliner2"} <= set(packages)
 
 
 def test_doctor_fails_when_a_bundled_resource_is_missing(tmp_path, monkeypatch, capsys):
@@ -441,20 +497,38 @@ def test_models_list_shows_description_and_license_note(capsys):
     assert f"license note: {entries[0]['license_note']}" in out
 
 
-def test_models_fetch_hint_names_the_todo_app(monkeypatch, tmp_path, capsys):
+def test_models_fetch_hint_uses_manifest_app_scope(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+
     from musdk.models import manifest
 
+    scoped = SimpleNamespace(
+        name="notes-v1", backend="crivo-onnx", description="General starter",
+        license="Apache-2.0", license_note="Apache-2.0.", calibration="notes.json", app="notes",
+    )
+    general = SimpleNamespace(
+        name="base-v1", backend="crivo-onnx", description="Base model mentioning todo in text",
+        license="Apache-2.0", license_note="", calibration=None, app=None,
+    )
+    entries = {scoped.name: scoped, general.name: general}
+    monkeypatch.setattr(manifest, "get_entry", lambda name: entries[name])
     monkeypatch.setattr(manifest, "fetch", lambda *args: tmp_path)
-    name = next(iter(manifest.load_manifest()))
-    assert cli.main(["models", "fetch", name]) == 0
+
+    assert cli.main(["models", "fetch", scoped.name]) == 0
     out = capsys.readouterr().out
-    assert "use it: --app todo --backend " in out
-    assert "fine-tuned for the todo app" in out
-    assert cli.main(["models", "fetch", name, "--json"]) == 0
+    assert "use it: --app notes --backend crivo-onnx --model " in out
+    assert "note: this model and calibration are fitted for the notes app only" in out
+    assert cli.main(["models", "fetch", scoped.name, "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["path"] == str(tmp_path)
-    assert payload["use_it"].startswith("--app todo --backend")
+    assert payload["use_it"].startswith("--app notes --backend crivo-onnx")
     assert payload["license_note"]
+
+    assert cli.main(["models", "fetch", general.name]) == 0
+    out = capsys.readouterr().out
+    assert "use it: --backend crivo-onnx --model " in out
+    assert "--app " not in out
+    assert "note:" not in out
 
 
 def test_models_path_json(monkeypatch, tmp_path, capsys):
@@ -563,8 +637,10 @@ def test_pipeline_rejects_an_empty_only_list(tmp_path, only, capsys):
     assert not (tmp_path / "run").exists()
 
 
-@pytest.mark.parametrize(("module", "extra"), [("onnxruntime", "model"), ("torch", "onnx"),
-                                               ("gradio", "demo"), ("laya", "laya")])
+@pytest.mark.parametrize(("module", "extra"), [
+    ("onnxruntime", "model"), ("torch", "onnx"), ("onnxscript", "onnx"),
+    ("huggingface_hub", "onnx"), ("gradio", "demo"), ("laya", "laya"), ("gliner2", "gliner2"),
+])
 def test_import_errors_name_the_extra_to_install(module, extra):
     error = ModuleNotFoundError(f"No module named '{module}'", name=module)
     assert f"pip install 'musdk-ai[{extra}]'" in cli._import_error_text(error)

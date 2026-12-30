@@ -42,6 +42,7 @@ def test_recipe_name_containing_heldout_is_not_a_path(tmp_path):
     {"export": {"files": ["data/heldout/x.json"], "out": "o.jsonl"}},
     {"calibration": "heldout/calibration.json"},
     {"workdir": "runs/heldout"},
+    {"train": {"base": "models/heldout/base", "data": "d", "out": "o"}},
 ])
 def test_recipe_path_fields_still_refuse_heldout(tmp_path, extra):
     with pytest.raises(ValueError, match="heldout"):

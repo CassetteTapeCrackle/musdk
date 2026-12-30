@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from musdk.tools.build_laya_onnx import INSTALL_HINT, save_artifact
 
@@ -21,7 +22,7 @@ DEFAULT_BLOCK_SIZE = 32
 REQUIRED = ("model.safetensors", "config.json", "model.py", "tokenizer.json", "tokenizer_config.json")
 
 
-def _import(name: str):
+def _import(name: str) -> Any:
     """Import a build dependency lazily, so `--help` works without the onnx extra."""
     import importlib
 
@@ -39,7 +40,7 @@ def check_checkpoint(checkpoint: Path) -> None:
         raise FileNotFoundError(f"checkpoint {checkpoint} is missing: {', '.join(missing)}")
 
 
-def load_model(checkpoint: Path):
+def load_model(checkpoint: Path) -> Any:
     load_file = _import("safetensors.torch").load_file
     transformers = _import("transformers")
     ModernBertConfig, ModernBertModel = transformers.ModernBertConfig, transformers.ModernBertModel
@@ -59,15 +60,16 @@ def load_model(checkpoint: Path):
     return model.eval()
 
 
-def export_wrapper(model):
+def export_wrapper(model: Any) -> Any:
     torch = _import("torch")
 
     class ExportWrapper(torch.nn.Module):
-        def __init__(self, model):
+        def __init__(self, model: Any) -> None:
             super().__init__()
             self.model = model
 
-        def forward(self, input_ids, attention_mask, opt_positions, opt_mask, qtype):
+        def forward(self, input_ids: Any, attention_mask: Any, opt_positions: Any,
+                    opt_mask: Any, qtype: Any) -> Any:
             return self.model(input_ids, attention_mask, opt_positions, opt_mask, qtype, head_fp32=True)
 
     return ExportWrapper(model)
@@ -101,7 +103,7 @@ def export_fp32(checkpoint: Path, out_path: Path) -> None:
         )
 
 
-def _quantize_weight(weight, block_size: int):
+def _quantize_weight(weight: Any, block_size: int) -> tuple[Any, Any]:
     np = _import("numpy")
     k, n = weight.shape
     blocks = (k + block_size - 1) // block_size
