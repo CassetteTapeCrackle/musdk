@@ -253,7 +253,6 @@ def test_split_runs_clauses_in_order_on_updated_state_and_accumulates_calls():
 
 
 @pytest.mark.parametrize(("outcome", "reason", "ask_for", "pending"), [
-    ("ask", "a required value is missing", ["title"], Call("rename_task", {"task": 1}, 0.8)),
     ("decline", "the app cannot do this", [], None),
     ("stuck", "the app rejected the call", [], Call("delete_task", {"task": 1}, 0.8)),
 ])
@@ -273,6 +272,24 @@ def test_partial_split_failure_retries_the_original_request(outcome, reason, ask
     assert (result.outcome, result.reason) == ("done", "whole request")
     assert [call.args for call in result.calls] == [{"task": 1}]
     assert [request for request, _ in underlying.seen][-1] == "tick off buy milk; rename buy milk"
+
+
+def test_split_missing_value_pauses_the_plan_without_retrying_the_whole_request():
+    pending = Call("rename_task", {"task": 1}, 0.8)
+    underlying = ClauseAgent({
+        "tick off buy milk": _done_complete(1),
+        "rename buy milk": lambda state: Result("ask", state, [], reason="a required value is missing",
+                                                ask_for=["title"], pending=pending),
+    })
+
+    result = ReasoningAgent(underlying).run(
+        "tick off buy milk; rename buy milk; tick off call the dentist", STATE, MONDAY)
+
+    assert (result.outcome, result.ask_for, result.pending) == ("ask", ["title"], pending)
+    assert result.calls == [] and result.state == STATE
+    assert result.planned_calls == [Call("complete_task", {"task": 1}, 0.9)]
+    assert result.remaining_clauses == ("tick off call the dentist",)
+    assert [request for request, _ in underlying.seen] == ["tick off buy milk", "rename buy milk"]
 
 
 @pytest.mark.parametrize("outcome", ["ask", "decline"])
@@ -319,9 +336,9 @@ def test_stress_013_split_ask_does_not_commit_earlier_reopen():
     assert result.calls == [] and result.state == STARTING_STATE
     assert result.ask_for == ["title"] and result.pending == pending
     assert next(task for task in result.state.tasks if task.id == 3).is_done
-    assert [clause for clause, _ in underlying.seen] == [
-        "reopen pay rent", "rename pay rent", request,
-    ]
+    assert result.planned_calls == [Call("reopen_task", {"task": 3}, 0.9)]
+    assert result.remaining_clauses == ()
+    assert [clause for clause, _ in underlying.seen] == ["reopen pay rent", "rename pay rent"]
 
 
 @pytest.mark.parametrize(("path", "record_id", "task_id", "first_clause", "restatement"), [
@@ -1465,3 +1482,53 @@ def test_noun_first_tool_names_cue_on_their_verb():
     assert _action_cues(app, "delete the expense") == {"expense_delete"}
     assert _action_cues(app, "complete the task") == {"complete_task"}
     assert _action_cues(app, "show my expenses") == set()
+
+WALK_AND_DATE = "add task walk the dog on saturday and add task date with janet on wednesday"
+WALK = Call("add_task", {"title": "walk the dog", "due": date(2027, 1, 2)}, 0.4)
+JANET = Call("add_task", {"title": "date with janet", "due": date(2027, 1, 6)}, 0.4)
+
+
+def _unsure(call):
+    return lambda state: Result("ask", state, [], reason="not sure enough for this risk", pending=call)
+
+
+def _done(call):
+    return lambda state: Result("done", APP.run(state, call.tool, call.args), [call])
+
+
+@pytest.mark.parametrize(("first", "second"), [(_unsure, _unsure), (_done, _unsure), (_unsure, _done)])
+def test_split_unsure_clauses_build_the_whole_plan_without_committing(first, second):
+    underlying = ClauseAgent({
+        "add task walk the dog on saturday": first(WALK),
+        "add task date with janet on wednesday": second(JANET),
+    })
+
+    result = ReasoningAgent(underlying).run(WALK_AND_DATE, STATE, TODAY)
+
+    assert result.outcome == "ask" and result.reason == "not sure enough for this risk"
+    assert result.calls == [] and result.state == STATE
+    assert result.planned_calls == [WALK, JANET] and result.pending == WALK
+    assert [request for request, _ in underlying.seen] == [
+        "add task walk the dog on saturday", "add task date with janet on wednesday"]
+    assert [task.title for task in underlying.seen[1][1].tasks][-1] == "walk the dog"
+
+
+def test_split_unsure_clause_the_app_would_refuse_stops_at_that_ask():
+    refused = Call("complete_task", {"task": 99}, 0.4)
+    underlying = ClauseAgent({
+        "tick off buy milk": _done_complete(1),
+        "tick off ghost": _unsure(refused),
+    })
+
+    result = ReasoningAgent(underlying).run("tick off buy milk; tick off ghost", STATE, MONDAY)
+
+    assert result.outcome == "ask" and result.pending == refused
+    assert result.calls == [] and result.state == STATE
+    assert result.planned_calls == [Call("complete_task", {"task": 1}, 0.9)]
+    assert len(underlying.seen) == 2
+
+
+def test_table_app_derives_action_words_from_its_tool_names():
+    assert table.APP.hints.action_words == ()
+    assert split_request("sort rows by city and add row Dana", table.APP) == ["sort rows by city", "add row Dana"]
+    assert split_request("add row Dana and sort rows by city", table.APP) == ["add row Dana", "sort rows by city"]

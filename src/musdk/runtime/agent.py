@@ -82,6 +82,10 @@ class Result:
     reason: str = ""
     ask_for: list[str] = field(default_factory=list)  # arguments to ask the user about
     pending: Call | None = None  # the call the user is asked to confirm
+    # A split request that pauses: the calls planned so far, none of them applied to state. With no
+    # missing value it is the whole plan, pending first; with one it is the calls before pending.
+    planned_calls: list[Call] = field(default_factory=list)
+    remaining_clauses: tuple[str, ...] = ()  # clauses after the paused one, still to run
 
 
 class Agent:

@@ -322,10 +322,14 @@ Lookup rules:
 
 Compound requests are split only on explicit clause boundaries outside quotes. A pronoun in a later
 clause is rewritten with the last touched item's name (name plus id when names repeat). A leading
-clause that only names an item supplies context. If a split clause does not finish, the whole
-request is retried, and a fallback ending in ask or decline commits no calls or state changes in the
-in-memory state. Every call the agent returns has already run through `app.run`, so an app with real
-side effects commits `result.calls` itself after the run ([sdk-guide.md](sdk-guide.md) section 11).
+clause that only names an item supplies context. A clause the agent is not sure enough about is
+simulated and the later clauses still run, so the user confirms the whole plan at once. A clause
+missing a required value pauses the plan with nothing applied. Only a clause that does not parse
+(decline, stuck, or an ask with no pending call) makes the whole request run instead, and a fallback
+ending in ask or decline commits no calls or state changes in the in-memory state. An app that gives
+no action words gets the verbs of its tool names (`sort` from `sort_rows`) as clause openers. Every
+call the agent returns has already run through `app.run`, so an app with real side effects commits
+`result.calls` itself after the run ([sdk-guide.md](sdk-guide.md) section 11).
 
 Search (`--search`) runs when the base agent is stuck because no tool clearly wins or the app
 rejects a call. It takes the top `search_width` tool candidates (default 3), fills arguments,

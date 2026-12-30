@@ -23,7 +23,11 @@ done score passing done_at is applied to the real state. Search is bounded: it c
 search_depth * search_width * search_width simulated calls and score questions, and it never asks
 the user to confirm a call (candidates below the risk gate or with uncertain or missing values are
 skipped). A rejected call is never retried with the same tool and arguments.
-If a split clause does not finish, the whole original request is retried.
+Split clauses run one after another, each on the state the previous one left. A clause the agent is
+not sure enough about is simulated and the rest still run, so the user confirms the whole plan at
+once. A clause missing a required value pauses the plan: nothing is applied, and the result carries
+the calls planned so far and the clauses still to run. Only a clause that does not parse (decline,
+stuck, or an ask with no pending call) makes the whole original request run instead.
 
 Side effects: known-case replay, split clauses and search all try calls before they are final, so
 app.run must be pure (it returns a new state and touches nothing outside it) and the state must be
@@ -37,14 +41,14 @@ import copy
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from difflib import SequenceMatcher
 from functools import cache
 from pathlib import Path
 
 from musdk.contract.registry import AppSpec, resolve_app
-from musdk.contract.schema import App, Tool
+from musdk.contract.schema import App, LanguageHints, Tool
 from musdk.runtime.agent import APP_REJECTIONS, DONE_QUESTION, TOOL_QUESTION, Agent, Call, Result
 from musdk.runtime.candidates import content_words, has_phrase, mask_quoted
 from musdk.runtime.compiler import fill, value_options
@@ -149,6 +153,17 @@ def _copy_state(state: object) -> object:
             "nothing outside it). Keep a pure in-memory mirror for app.run and commit the returned calls "
             "afterwards instead of holding a live handle such as a database connection or a lock in state."
         ) from error
+
+
+def effective_hints(app: App) -> LanguageHints:
+    """The app's LanguageHints, with the verbs of its tool names as action words when it gives none.
+
+    A tool named sort_rows makes "sort" open a clause, so a new app splits requests with no hints.
+    """
+    if app.hints.action_words:
+        return app.hints
+    verbs = tuple(dict.fromkeys(tool.name.split("_")[0] for tool in app.tools))
+    return replace(app.hints, action_words=verbs)
 
 
 def _app_of(app: App | AppSpec | str | None = None) -> App:
@@ -332,7 +347,7 @@ def split_request(request: str, app: App | AppSpec | str | None = None) -> list[
     masked = mask_quoted(request)
     parts: list[str] = []
     start = 0
-    for boundary in _clause_break(_app_of(app).hints.action_words).finditer(masked):
+    for boundary in _clause_break(effective_hints(_app_of(app)).action_words).finditer(masked):
         part = request[start:boundary.start()].strip()
         if part:
             parts.append(part)
@@ -681,11 +696,15 @@ class ReasoningAgent:
         return context_name
 
     def _run_clauses(self, clauses: list[str], state: object, today: date, request: str) -> Result:
-        hints = self.app.hints
+        """Run each clause on the state the one before left and return the whole plan; a plan that
+        pauses for the user returns state as it came in, with no calls."""
+        hints = effective_hints(self.app)
         noun = hints.context_kind
         tracks_items = noun is not None and hints.item_names is not None
         nouns = _pronoun_nouns(noun, hints.item_nouns) if tracks_items else ()
-        calls: list[Call] = []
+        proposed: list[Call] = []
+        needs_confirm = False
+        # App.run returns a new state, so clauses run on state itself never change it.
         current_state = state
         context_value: object | None = None
         context_name: str | None = None
@@ -725,15 +744,20 @@ class ReasoningAgent:
             ):
                 continue
             result = self._run_agent(rewritten, current_state, today)
-            if result.outcome != "done":
-                # A clause that relies on context from the full sentence: retry the original request.
-                fallback = self._run_agent(request, state, today)
-                if fallback.outcome == "done":
-                    return fallback
-                # A fallback that asks or declines must not commit calls made before it stopped.
-                return Result(fallback.outcome, state, [], reason=fallback.reason,
-                              ask_for=fallback.ask_for, pending=fallback.pending)
-            calls.extend(result.calls)
+            if result.outcome == "ask" and result.pending is not None:
+                paused = self._pause(result, proposed, state, tuple(clauses[index + 1:]))
+                if paused is not None:
+                    return paused
+                simulated = self._simulate_pending(result)
+                if simulated is None:
+                    # The app would refuse the call: stop at this ask, still applying nothing.
+                    return Result("ask", state, [], reason=result.reason, ask_for=list(result.ask_for),
+                                  pending=result.pending, planned_calls=[*proposed, *result.calls])
+                result = simulated
+                needs_confirm = True
+            elif result.outcome != "done":
+                return self._run_unsplit(request, state, today)
+            proposed.extend(result.calls)
             if result.calls and tracks_items:
                 after = self._item_names(result.state)
                 value = self._latest_item(result.calls, names, after)
@@ -755,4 +779,34 @@ class ReasoningAgent:
                 context_name = new_name
                 restated = None
             current_state = result.state
-        return Result("done", current_state, calls, reason="split")
+        if needs_confirm:
+            return Result("ask", state, [], reason="not sure enough for this risk", pending=proposed[0],
+                          planned_calls=proposed)
+        return Result("done", current_state, proposed, reason="split")
+
+    @staticmethod
+    def _pause(result: Result, proposed: list[Call], state: object,
+               remaining: tuple[str, ...]) -> Result | None:
+        """The ask that pauses the plan when the clause misses a required value, else None."""
+        if not [name for name in result.ask_for if name not in result.pending.args]:
+            return None
+        return Result("ask", state, [], reason=result.reason, ask_for=list(result.ask_for),
+                      pending=result.pending, planned_calls=[*proposed, *result.calls],
+                      remaining_clauses=remaining)
+
+    def _simulate_pending(self, result: Result) -> Result | None:
+        """The clause's result with its pending call simulated on a copy, or None if the app rejects it."""
+        try:
+            after = self.app.run(_copy_state(result.state), result.pending.tool, result.pending.args)
+        except APP_REJECTIONS:
+            return None
+        return Result("done", after, [*result.calls, result.pending], reason=result.reason)
+
+    def _run_unsplit(self, request: str, state: object, today: date) -> Result:
+        """A clause that relies on context from the full sentence: run the original request instead."""
+        fallback = self._run_agent(request, state, today)
+        if fallback.outcome == "done":
+            return fallback
+        # A fallback that asks or declines must not commit calls made before it stopped.
+        return Result(fallback.outcome, state, [], reason=fallback.reason,
+                      ask_for=fallback.ask_for, pending=fallback.pending)

@@ -3,6 +3,7 @@
 The file stores the app state snapshot plus the pending call, missing arguments and resume context
 needed by chat.Session. Writes are atomic: the JSON goes to a temp file in the same folder, then replaces
 the target. Version and schema are checked on load and bad files fail with SessionStoreError.
+planned_calls and remaining_clauses are optional on load, so files saved before them still load.
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ def save_session(path: Path | str, session: Session, app_name: str, app_spec: Ap
         "today": session.today.isoformat() if session.today is not None else None,
         "resume": session.resume,
         "completed": [_encode_call(call) for call in session.completed],
+        "planned_calls": [_encode_call(call) for call in session.planned_calls],
+        "remaining_clauses": list(session.remaining_clauses),
     }
     try:
         text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
@@ -65,6 +68,7 @@ def _registered_spec(app_name: str) -> AppSpec | None:
 def _check_calls(spec: AppSpec, session: Session, path: Path) -> None:
     calls = [("pending", session.pending)] if session.pending is not None else []
     calls += [(f"completed[{index}]", call) for index, call in enumerate(session.completed)]
+    calls += [(f"planned_calls[{index}]", call) for index, call in enumerate(session.planned_calls)]
     for label, call in calls:
         tool = spec.tools_by_name.get(call.tool)
         if tool is None:
@@ -159,6 +163,16 @@ def _decode_session(payload: Mapping[str, object], app_spec: AppSpec, path: Path
         _decode_call(item, app_spec, path, f"completed[{index}]")
         for index, item in enumerate(completed_raw)
     )
+    planned_raw = payload.get("planned_calls", [])
+    if not isinstance(planned_raw, list):
+        raise SessionStoreError(f"session file {path}: planned_calls must be a list")
+    planned_calls = tuple(
+        _decode_call(item, app_spec, path, f"planned_calls[{index}]")
+        for index, item in enumerate(planned_raw)
+    )
+    remaining_raw = payload.get("remaining_clauses", [])
+    if not isinstance(remaining_raw, list) or not all(isinstance(clause, str) for clause in remaining_raw):
+        raise SessionStoreError(f"session file {path}: remaining_clauses must be a list of strings")
     return Session(
         state=state,
         pending=pending,
@@ -167,6 +181,8 @@ def _decode_session(payload: Mapping[str, object], app_spec: AppSpec, path: Path
         today=today,
         resume=resume,
         completed=completed,
+        planned_calls=planned_calls,
+        remaining_clauses=tuple(remaining_raw),
     )
 
 

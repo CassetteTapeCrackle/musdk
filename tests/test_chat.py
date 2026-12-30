@@ -518,3 +518,69 @@ def test_resume_guard_works_with_list_arguments():
     state, _ = chat._resume(todo.APP, session, agent, MILK, (first,), agent.result, [])
 
     assert state.state == MILK
+
+WALK = Call("add_task", {"title": "walk the dog", "due": date(2027, 1, 2)}, 0.4)
+JANET = Call("add_task", {"title": "date with janet", "due": date(2027, 1, 6)}, 0.4)
+
+
+def test_whole_plan_is_shown_numbered_and_one_confirm_applies_every_call():
+    agent = FixedAgent(Result("ask", MILK, [], reason="not sure enough for this risk", pending=WALK,
+                              planned_calls=[WALK, JANET]))
+
+    session, answer = chat.send(
+        agent, chat.Session(MILK), "add task walk the dog on saturday and add task date with janet on wednesday",
+        TODAY)
+
+    assert session.state == MILK and session.can_confirm and not session.resume
+    assert answer == ("Should I run these 2 actions?\n"
+                      "1. add task (title: walk the dog, due: 2027-01-02)\n"
+                      "2. add task (title: date with janet, due: 2027-01-06)\n"
+                      "Confirm or cancel.")
+    confirmed, reply = chat.confirm(agent, session)
+    assert [task.title for task in confirmed.state.tasks] == ["buy milk", "walk the dog", "date with janet"]
+    assert reply.count("Done: ") == 2 and agent.runs == 1
+
+
+def test_whole_plan_refused_by_the_app_changes_nothing():
+    refused = Call("complete_task", {"task": 99}, 0.4)
+    session = chat.Session(MILK, pending=WALK, planned_calls=(WALK, refused))
+
+    after, answer = chat.confirm(todo.APP, session)
+
+    assert after == chat.Session(MILK) and "refused" in answer
+
+
+def test_missing_value_plan_asks_then_confirms_all_and_runs_the_remaining_clause():
+    rename = Call("rename_task", {"task": 1}, 0.8)
+    tick = Call("complete_task", {"task": 1}, 0.9)
+    paused = Result("ask", TWO, [], reason="a required value is missing", ask_for=["title"], pending=rename,
+                    planned_calls=[tick], remaining_clauses=("tick off call the dentist",))
+    after_plan = todo.run(todo.run(TWO, "complete_task", {"task": 1}), "rename_task", {"task": 1, "title": "milk"})
+    final = todo.run(after_plan, "complete_task", {"task": 2})
+    rest = Result("done", final, [Call("complete_task", {"task": 2}, 0.9)])
+    agent = SequenceAgent([paused, rest])
+
+    session, answer = chat.send(agent, chat.Session(TWO),
+                                "tick off buy milk; rename buy milk; tick off call the dentist", TODAY)
+    assert answer.endswith("What should the title be?")
+    session, answer = chat.send(agent, session, "milk", TODAY)
+    assert answer.startswith("Should I run these 2 actions?")
+    confirmed, reply = chat.confirm(agent, session)
+
+    assert confirmed.state == final and confirmed.pending is None
+    assert agent.requests[1] == ("tick off call the dentist", after_plan)
+    assert reply.count("Done: ") == 3
+
+
+def test_missing_item_answer_accepts_a_small_typo_but_not_an_ambiguous_one():
+    agent = ask(Call("complete_task", {}, 0.9), ["task"])
+    session, _ = chat.send(agent, chat.Session(TWO), "tick it", TODAY)
+
+    read, _ = chat.send(agent, session, "buy mlik", TODAY)
+    assert read.pending.args == {"task": 1}
+
+    twins = todo.TodoState((todo.Task(1, "buy milk"), todo.Task(2, "buy milk")))
+    twin_agent = FixedAgent(Result("ask", twins, [], ask_for=["task"], pending=Call("complete_task", {}, 0.9)))
+    session, _ = chat.send(twin_agent, chat.Session(twins), "tick it", TODAY)
+    unread, answer = chat.send(twin_agent, session, "buy mlik", TODAY)
+    assert unread.missing == ("task",) and "could not read" in answer

@@ -401,3 +401,19 @@ def test_load_wraps_any_failure_of_state_from_snapshot(tmp_path, error):
 
     with pytest.raises(SessionStoreError, match="invalid app state"):
         load_session(path, spec)
+
+def test_plan_fields_round_trip_and_old_files_without_them_still_load(tmp_path):
+    walk = Call("add_task", {"title": "walk the dog", "due": date(2027, 1, 2)}, 0.4)
+    session = Session(todo.STARTING_STATE, pending=walk, request="add walk the dog; add task", today=TODAY,
+                      planned_calls=(walk, Call("add_task", {"title": "date with janet"}, 0.4)),
+                      remaining_clauses=("tick off pay rent",))
+    path = tmp_path / "plan.json"
+
+    save_session(path, session, "todo")
+    assert load_session(path, get_app("todo")) == session
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    del payload["planned_calls"], payload["remaining_clauses"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    old = load_session(path, get_app("todo"))
+    assert old.planned_calls == () and old.remaining_clauses == ()
