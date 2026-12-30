@@ -1,0 +1,205 @@
+"""The desktop demo backend (ui/app.py): telemetry, model catalog, controller and local server.
+
+Needs neither pywebview nor a downloaded model: the lexical backend and a stub backend run every flow.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import urllib.request
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from musdk.runtime.agent import Agent, Settings
+from musdk.runtime.decision import Backend, Decision
+
+UI_DIR = Path(__file__).resolve().parents[1] / "ui"
+_spec = importlib.util.spec_from_file_location("musdk_desktop_ui", UI_DIR / "app.py")
+ui_app = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = ui_app
+_spec.loader.exec_module(ui_app)
+
+TODAY = date(2026, 12, 30)
+
+
+class _PreferBackend(Backend):
+    """Puts 0.9 on the first option that contains one of the preferred words, else spreads evenly."""
+
+    name = "prefer"
+
+    def __init__(self, preferred: tuple[str, ...]):
+        super().__init__()
+        self.preferred = preferred
+
+    def _choice(self, state, question, options, kind):
+        index = 1 if kind == "noul" else next(
+            (i for i, option in enumerate(options) if any(word in option for word in self.preferred)), 0)
+        rest = 0.1 / (len(options) - 1)
+        return Decision(question, options, [0.9 if i == index else rest for i in range(len(options))], kind)
+
+
+def _controller(app_name: str = "todo", **kwargs) -> ui_app.DesktopController:
+    return ui_app.DesktopController(app_name, model_key="lexical", today=TODAY, **kwargs)
+
+
+def _with_stub(controller: ui_app.DesktopController, *preferred: str) -> ui_app.DesktopController:
+    """Swap in an agent that picks the preferred options and always asks before a delete."""
+    settings = Settings(act_at={"add": 0.5, "edit": 0.6, "delete": 1.01})
+    controller._agent = Agent(controller._app_spec.app, _PreferBackend(preferred), settings)
+    return controller
+
+
+def test_read_process_memory_mib_is_positive_with_peak_at_least_current():
+    current, peak = ui_app.read_process_memory_mib()
+    assert isinstance(current, float) and isinstance(peak, float)
+    assert peak >= current > 0
+
+
+def test_discover_models_lists_the_three_models_and_lexical_is_always_available():
+    models = {model.key: model for model in ui_app.discover_models()}
+    assert list(models) == ["crivo", "laya", "lexical"]
+    assert models["crivo"].manifest_name == "crivo-68m-v2-onnx-int8"
+    assert models["laya"].backend == "laya-onnx"
+    assert models["crivo"].disk_mib > 0
+    lexical = models["lexical"]
+    assert lexical.installed and lexical.available and lexical.manifest_name is None
+    for key in ("crivo", "laya"):
+        assert models[key].available or models[key].hint
+
+
+@pytest.mark.parametrize("app_name", ["todo", "table"])
+def test_bootstrap_holds_the_app_view_models_and_samples(app_name):
+    boot = _controller(app_name).get_bootstrap()
+    assert boot["ok"] and boot["app"] == app_name and boot["activeModel"] == "lexical"
+    assert boot["headers"] and boot["rows"] and boot["snapshot"]
+    assert boot["samples"] == ui_app.SAMPLES[app_name]
+    assert boot["pending"] is None and boot["history"] == []
+    assert boot["telemetry"]["rssMib"] > 0
+    json.dumps(boot)
+
+
+@pytest.mark.parametrize(("app_name", "message"), [("todo", "mark buy milk done"), ("table", "sort rows by city")])
+def test_send_message_records_trace_steps_and_memory(app_name, message):
+    controller = _controller(app_name)
+    payload = controller.send_message(message)
+    request = payload["request"]
+    assert payload["ok"] and request["questionCount"] == len(request["trace"]) > 0
+    assert request["stepCount"] >= 1 and request["latencyMs"] >= 0
+    assert all(step["latencyMs"] >= 0 and step["optionsCount"] >= 2 for step in request["trace"])
+    assert request["peakMib"] >= request["rssMib"] > 0
+    assert [entry["role"] for entry in payload["history"]] == ["user", "assistant"]
+    assert controller.last_request is request and controller.rss_samples[-1]["event"] == "req"
+    json.dumps(payload)
+
+
+def test_blank_message_changes_nothing():
+    controller = _controller()
+    payload = controller.send_message("   ")
+    assert payload["ok"] and payload["history"] == [] and controller.last_request is None
+
+
+def test_read_only_query_counts_no_steps():
+    payload = _controller().send_message("what is due today?")
+    assert payload["request"]["outcome"] == "query" and payload["request"]["stepCount"] == 0
+
+
+def test_delete_asks_then_confirm_deletes_the_task():
+    controller = _with_stub(_controller(), "delete_task", "call the dentist")
+    asked = controller.send_message("delete call the dentist")
+    assert asked["request"]["outcome"] == "confirm"
+    assert asked["pending"]["tool"] == "delete_task" and asked["pending"]["canConfirm"]
+    target = asked["pending"]["targetId"]
+    done = controller.confirm_pending()
+    assert done["pending"] is None and done["reply"].startswith("Done: delete task")
+    assert target not in [task["id"] for task in done["snapshot"]["tasks"]]
+    assert done["request"]["request"] == "confirm"
+
+
+def test_delete_asks_then_cancel_keeps_the_row():
+    controller = _with_stub(_controller("table"), "delete_row", "Ben")
+    asked = controller.send_message("delete Ben")
+    assert asked["pending"]["tool"] == "delete_row"
+    rows_before = asked["rows"]
+    cancelled = controller.cancel_pending()
+    assert cancelled["pending"] is None and cancelled["rows"] == rows_before
+    assert cancelled["history"][-1]["content"].startswith("Cancelled")
+
+
+def test_toggle_todo_flips_done_and_reset_restores_the_start():
+    controller = _controller()
+    task = controller.get_bootstrap()["snapshot"]["tasks"][0]
+    toggled = controller.toggle_todo(task["id"])
+    assert toggled["snapshot"]["tasks"][0]["done"] is not task["done"]
+    back = controller.toggle_todo(task["id"])
+    assert back["snapshot"]["tasks"][0]["done"] is task["done"]
+    controller.send_message("mark buy milk done")
+    reset = controller.reset_state()
+    assert reset["history"] == [] and reset["pending"] is None
+    assert reset["snapshot"] == controller._app_spec.app.snapshot(controller._app_spec.starting_state)
+    assert controller.rss_samples[-1]["event"] == "reset"
+
+
+def test_toggle_todo_refuses_the_table_app():
+    assert _controller("table").toggle_todo(1)["ok"] is False
+
+
+def test_switch_model_to_lexical_and_error_for_a_missing_model(monkeypatch):
+    controller = _controller()
+    switched = controller.switch_model("lexical")
+    assert switched["ok"] and switched["activeModel"] == "lexical"
+    assert controller.rss_samples[-1]["event"] == "load:lexical"
+    controller._models["crivo"] = ui_app.ModelInfo(
+        "crivo", "Crivo 68M", "crivo-68m-v2-onnx-int8", "crivo-onnx", 1.0, "CC-BY-NC-4.0", None,
+        False, False, "musdk models fetch crivo-68m-v2-onnx-int8")
+    refused = controller.switch_model("crivo")
+    assert refused["ok"] is False and "musdk models fetch" in refused["error"]
+    assert refused["activeModel"] == "lexical" and len(refused["models"]) == 3
+    assert controller.switch_model("nope")["ok"] is False
+
+
+def test_poll_telemetry_accumulates_samples_with_a_monotonic_peak():
+    controller = _controller()
+    peaks = [controller.poll_telemetry()["telemetry"]["peakMib"] for _ in range(5)]
+    telemetry = controller.poll_telemetry()["telemetry"]
+    assert peaks == sorted(peaks) and telemetry["peakMib"] >= telemetry["rssMib"] > 0
+    assert len(telemetry["samples"]) == 7  # the load sample, then six polls
+    assert telemetry["activeModel"] == "lexical" and telemetry["activeBackend"] == "lexical"
+    assert telemetry["modelLoadMs"] >= 0 and telemetry["requestCount"] == 0
+
+
+def test_session_file_is_written_after_a_request(tmp_path):
+    session_file = tmp_path / "session.json"
+    _controller(session_file=session_file).send_message("add a task")
+    assert session_file.is_file()
+
+
+def test_ui_server_serves_bootstrap_telemetry_and_send():
+    controller = _controller()
+    server, url = ui_app.start_ui_server(UI_DIR, controller)
+    try:
+        with urllib.request.urlopen(url + "api/bootstrap") as response:
+            assert json.load(response)["app"] == "todo"
+        with urllib.request.urlopen(url + "api/telemetry") as response:
+            assert json.load(response)["telemetry"]["rssMib"] > 0
+        body = json.dumps({"message": "mark buy milk done"}).encode()
+        request = urllib.request.Request(url + "api/send", data=body, method="POST",
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request) as response:
+            assert json.load(response)["request"]["questionCount"] > 0
+        with urllib.request.urlopen(url + "README.md") as response:
+            assert response.status == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_bridge_exposes_the_controller_methods():
+    names = ["get_bootstrap", "send_message", "confirm_pending", "cancel_pending", "toggle_todo",
+             "reset_state", "switch_model", "poll_telemetry"]
+    bridge = ui_app.DesktopBridge(_controller())
+    assert all(callable(getattr(bridge, name)) for name in names)
+    assert bridge.get_bootstrap()["ok"]

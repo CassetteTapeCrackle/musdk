@@ -67,6 +67,10 @@ train = [
 demo = [
     "gradio>=6,<7",
 ]
+# Native desktop demo windows (ui/todo_app.py, ui/table_app.py).
+desktop = [
+    "pywebview>=5,<7",
+]
 
 [dependency-groups]
 dev = ["pytest", "ruff", "build"]
