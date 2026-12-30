@@ -6,6 +6,8 @@ All notable changes to MuSDK™ are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0a3]
+
 ### Added
 
 - Top-level public Python API (`musdk/__init__.py`) and PEP 561 `py.typed` marker.
