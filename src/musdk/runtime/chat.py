@@ -61,8 +61,9 @@ def send(agent: Agent, session: Session, message: str, today: date) -> tuple[Ses
         return confirm(agent, session)
     prefix = ""
     if session.missing:
+        target_state = _state_after_planned(agent.app, session)
         value, status = _read_value(agent.app, _find_arg(agent.app, session.pending.tool, session.missing[0]),
-                                    message, session.state, today)
+                                    message, target_state, today)
         if value is not None:
             pending = replace(session.pending, args={**session.pending.args, session.missing[0]: value})
             after = replace(session, pending=pending, missing=session.missing[1:], last_applied=())
@@ -332,8 +333,24 @@ def _next_question(app: App, session: Session) -> str:
         return f"What should the {arg.name} be?"
     if arg.kind == "date":
         return "Which date? For example: friday, in 3 days, 2027-01-15."
-    labels = ", ".join(label for label, _ in app.item_options[arg.kind](session.state))
+    labels = ", ".join(label for label, _ in app.item_options[arg.kind](_state_after_planned(app, session)))
     return f"Which {arg.kind}? Type one as listed: {labels or 'there is none yet'}."
+
+
+def _state_after_planned(app: App, session: Session) -> object:
+    """The state after applying session.planned_calls (before pending), for reading missing item answers."""
+    state = session.state
+    for call in session.planned_calls:
+        try:
+            state = app.run(state, call.tool, call.args)
+        except AppError:
+            break
+    return state
+
+
+def plan_calls(session: Session) -> list[Call]:
+    """Every call confirmation will apply, in order."""
+    return _plan(session)
 
 
 def _plan_question(app: App, state: object, plan: list[Call]) -> str:

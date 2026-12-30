@@ -752,7 +752,8 @@ class ReasoningAgent:
                 if simulated is None:
                     # The app would refuse the call: stop at this ask, still applying nothing.
                     return Result("ask", state, [], reason=result.reason, ask_for=list(result.ask_for),
-                                  pending=result.pending, planned_calls=[*proposed, *result.calls])
+                                  pending=result.pending, planned_calls=[*proposed, *result.calls],
+                                  remaining_clauses=tuple(clauses[index + 1:]))
                 result = simulated
                 needs_confirm = True
             elif result.outcome != "done":

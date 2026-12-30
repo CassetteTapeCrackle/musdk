@@ -381,18 +381,18 @@ class DesktopController:
             return None
         args = {name: value.isoformat() if isinstance(value, date) else value for name, value in pending.args.items()}
         tools_by_name = {t.name: t for t in self._app_spec.app.tools}
-        planned = self._session.planned_calls
-        if planned:
+        plan = chat.plan_calls(self._session)
+        if plan:
             risk = "delete" if any(
                 tools_by_name.get(call.tool) and tools_by_name[call.tool].risk == "delete"
-                for call in planned
+                for call in plan
             ) else (tools_by_name[pending.tool].risk if pending.tool in tools_by_name else "edit")
         else:
             risk = tools_by_name[pending.tool].risk if pending.tool in tools_by_name else "edit"
         target_id = pending.args["task"] if "task" in pending.args else pending.args.get("row")
         return {"canConfirm": self._session.can_confirm, "tool": pending.tool,
                 "risk": risk, "args": args, "missing": list(self._session.missing),
-                "targetId": target_id, "plannedCallsCount": len(planned)}
+                "targetId": target_id, "plannedCallsCount": len(plan)}
 
     def _telemetry(self) -> dict:
         with self._telemetry_lock:

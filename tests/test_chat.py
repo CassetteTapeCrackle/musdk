@@ -584,3 +584,20 @@ def test_missing_item_answer_accepts_a_small_typo_but_not_an_ambiguous_one():
     session, _ = chat.send(twin_agent, chat.Session(twins), "tick it", TODAY)
     unread, answer = chat.send(twin_agent, session, "buy mlik", TODAY)
     assert unread.missing == ("task",) and "could not read" in answer
+
+
+def test_paused_plan_reads_missing_item_against_state_after_planned_calls():
+    silk = todo.TodoState((todo.Task(1, "buy silk"),))
+    paused = Result(
+        "ask", silk, [], reason="a required value is missing", ask_for=["task"],
+        pending=Call("delete_task", {}, 0.9),
+        planned_calls=[Call("add_task", {"title": "buy milk"}, 0.9)],
+    )
+    agent = FixedAgent(paused)
+    session, question = chat.send(agent, chat.Session(silk), "add buy milk; delete it", TODAY)
+    assert "buy milk" in question
+
+    filled, confirm_prompt = chat.send(agent, session, "buy milk", TODAY)
+    assert filled.pending.args == {"task": 2}
+    assert "delete task (task: buy milk)" in confirm_prompt
+    assert "buy silk" not in confirm_prompt

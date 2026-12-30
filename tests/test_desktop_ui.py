@@ -288,7 +288,7 @@ def test_pending_includes_risk_and_preserves_zero_target_id():
     controller._session = ui_app.chat.Session(
         controller._session.state,
         pending=Call("delete_task", {"task": 0}, 0.5),
-        planned_calls=(Call("add_task", {"title": "a"}, 0.7), Call("delete_task", {"task": 0}, 0.5)),
+        planned_calls=(Call("add_task", {"title": "a"}, 0.7),),
     )
     pending = controller._pending()
     assert pending is not None

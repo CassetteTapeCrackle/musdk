@@ -169,3 +169,9 @@ def test_date_spans_index_the_original_text_and_masking_keeps_its_length():
     masked = mask_date_spans(text, MONDAY)
     assert len(masked) == len(text)
     assert masked.split() == ["add", "walk", "the", "dog", ";", "and", "date", "with", "janet", ";"]
+
+
+def test_names_and_plurals_do_not_snap_to_dates():
+    assert dates("call marco 2 times") == []
+    assert dates("meet marcy 4 times") == []
+    assert dates("buy 2 fridays") == []
