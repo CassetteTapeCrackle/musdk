@@ -62,7 +62,7 @@ manifest alias (`laya`, `laya-v2`, `crivo-base`). The explicit forms still work:
 | `teacher`, `export`, `known-cases` | Prompt a teacher model for training requests, export decision examples, build a known-case store |
 | `build-onnx`, `gate` | Build an int8 ONNX artifact, compare a candidate report with the champion |
 | `pipeline` | Run a whole JSON recipe (check, export, mix, rows, train, calibrate, eval, gate, build-onnx) with provenance |
-| `serve` | Local chat demo with ask and confirm turns and session persistence |
+| `serve`, `ui` | Local chat demo (Gradio) and checkout desktop/browser demo with ask and confirm turns |
 
 Every command has `--help`. The full workflow is in [docs/sdk-guide.md](https://github.com/CassetteTapeCrackle/musdk/blob/main/docs/sdk-guide.md).
 
