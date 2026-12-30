@@ -133,9 +133,24 @@ def test_validate_record_checks_table_item_values_text_and_replay():
         {"tool": "delete_row", "args": {"row": 1}},
     ]
     assert any(
-        "replay failed: no row with id 1" in error
+        "row id 1 is not in the state after the earlier calls" in error
         for error in validate_record(record, app="table")
     )
+
+
+def test_validate_record_lets_a_later_call_use_an_item_an_earlier_call_created():
+    record = valid_table_dataset()["requests"][1]
+    record["category"] = "multi_step"
+    record["request"] = 'add a row "Zoe" and set its city to "Rome"'
+    record["expected_calls"] = [
+        {"tool": "add_row", "args": {"value": "Zoe"}},
+        {"tool": "set_cell", "args": {"row": 4, "column": "city", "value": "Rome"}},
+    ]
+    assert validate_record(record, app="table") == []
+
+    record["expected_calls"][1]["args"]["row"] = 5
+    assert any("row id 5 is not in the state after the earlier calls" in error
+               for error in validate_record(record, app="table"))
 
 
 def test_table_dataset_is_rejected_under_todo_default():

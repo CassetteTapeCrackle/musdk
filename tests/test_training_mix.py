@@ -173,3 +173,48 @@ def test_cli_fails_cleanly_on_invalid_example(tmp_path, capsys):
     assert training_mix.main([str(path), "--out", str(out)]) == 1
     assert "unknown category" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_cli_rejects_mixed_case_heldout_path(tmp_path):
+    with pytest.raises(SystemExit):
+        training_mix.main([str(tmp_path / "HeldOut" / "e.jsonl"), "--out", str(tmp_path / "o.jsonl")])
+
+
+def test_small_positive_weight_keeps_at_least_one_request():
+    examples = [
+        example(f"c{i}", f"mark task number {chr(97 + i) * 6} as done", "complete_single")
+        for i in range(4)
+    ] + [example("i1", "book a flight to Rome", "impossible")]
+    config = training_mix.MixConfig(category_weights={
+        "complete_single": 1.0, "multi_step": 0.0, "missing_value": 0.0, "impossible": 0.01,
+    })
+
+    result = training_mix.build_mix(examples, config)
+
+    assert result.report["selected_requests_by_category"]["impossible"] == 1
+
+
+def test_near_duplicate_detection_keeps_distinct_numeric_ids():
+    examples = [
+        example("r2", "delete bookmark 2", "complete_single"),
+        example("r3", "delete bookmark 3", "complete_single"),
+    ]
+
+    result = training_mix.build_mix(examples, training_mix.MixConfig())
+
+    assert result.report["duplicates_removed"]["near_duplicate_requests"] == 0
+    assert result.report["deduplicated_requests"] == 2
+
+
+def test_missing_category_and_heavy_downsampling_warn_on_stderr(tmp_path, capsys):
+    rows = [example(f"c{i}", f"mark task {chr(97 + i) * 8} as done", "complete_single") for i in range(5)]
+    rows.append(example("i1", "book a flight to Rome", "impossible"))
+    path = tmp_path / "in.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    assert training_mix.main([str(path), "--out", str(tmp_path / "out.jsonl")]) == 0
+
+    captured = capsys.readouterr()
+    assert "category multi_step has no requests" in captured.err
+    assert "category complete_single: dropped 4 of 5" in captured.err
+    json.loads(captured.out)

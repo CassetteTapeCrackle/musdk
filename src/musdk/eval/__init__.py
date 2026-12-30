@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from collections import Counter
@@ -18,8 +19,10 @@ from datetime import date
 from pathlib import Path
 
 from musdk.backends.registry import backend_names, build_backend
-from musdk.contract.registry import APP_NAMES, AppSpec, resolve_app
+from musdk.contract import registry
+from musdk.contract.registry import AppSpec, resolve_app
 from musdk.contract.schema import AppError
+from musdk.eval.folds import ensure_not_heldout
 from musdk.runtime.agent import (
     ALL_DONE,
     CAPABLE_QUESTION,
@@ -140,7 +143,8 @@ def _run_args(call: ExpectedCall, where: str, spec: AppSpec) -> dict[str, object
     }
 
 
-def _validate_call_args(call: ExpectedCall, where: str, request: str, today: date, spec: AppSpec) -> None:
+def _validate_call_args(call: ExpectedCall, where: str, request: str, today: date, spec: AppSpec,
+                        state: object, step: int = 0) -> None:
     tool = spec.tools_by_name[call.tool]
     arg_by_name = {arg.name: arg for arg in tool.args}
     unknown = set(call.args) - set(arg_by_name)
@@ -149,11 +153,10 @@ def _validate_call_args(call: ExpectedCall, where: str, request: str, today: dat
     for name, value in call.args.items():
         arg = arg_by_name[name]
         if arg.kind not in ("text", "date"):
-            _validate_item_value(arg.kind, value, where, spec)
+            _validate_item_value(arg.kind, value, where, spec, state, step)
             continue
         offered = [option for _, option in
-                   value_options(arg, request, spec.starting_state, today, spec.app.item_options,
-                                 spec.app.hints)]
+                   value_options(arg, request, state, today, spec.app.item_options, spec.app.hints)]
         if arg.kind == "text":
             if not isinstance(value, str) or value not in offered:
                 raise ValueError(f"{where}: {arg.name} {value!r} is not offered by the request")
@@ -161,15 +164,17 @@ def _validate_call_args(call: ExpectedCall, where: str, request: str, today: dat
             raise ValueError(f"{where}: date {value!r} is not parsed from the request on {today.isoformat()}")
 
 
-def _validate_item_value(kind: str, value: object, where: str, spec: AppSpec) -> None:
+def _validate_item_value(kind: str, value: object, where: str, spec: AppSpec, state: object,
+                         step: int) -> None:
     if kind not in spec.app.item_options:
         raise ValueError(f"{where}: app {spec.name!r} has no item kind {kind!r}")
-    values = spec.item_values(kind, spec.starting_state)
+    values = spec.item_values(kind, state)
     if values and type(value) is not type(values[0]):
         raise ValueError(f"{where}: {kind} must be {_item_type_phrase(values[0])}, got {value!r}")
     if value not in values:
         item = f"with id {value}" if isinstance(value, int) else repr(value)
-        raise ValueError(f"{where}: no {kind} {item} in STARTING_STATE")
+        known_in = "STARTING_STATE" if step == 0 else "the state after the earlier calls"
+        raise ValueError(f"{where}: no {kind} {item} in {known_in}")
 
 
 def _item_type_phrase(sample: object) -> str:
@@ -191,7 +196,7 @@ def _validate_pending(record: RequestRecord, today: date, spec: AppSpec) -> None
     assert record.expected_pending is not None
     pending = record.expected_pending
     where = f"record ({record.id}) pending"
-    _validate_call_args(pending, where, record.request, today, spec)
+    _validate_call_args(pending, where, record.request, today, spec, spec.starting_state)
     tool = spec.tools_by_name[pending.tool]
     missing_required = [arg.name for arg in tool.args if arg.is_required and arg.name not in pending.args]
     if not missing_required:
@@ -226,7 +231,7 @@ def _validate_record(record: RequestRecord, today: date, spec: AppSpec) -> None:
     state = spec.starting_state
     for index, call in enumerate(record.expected_calls):
         where = f"{label} call {index}"
-        _validate_call_args(call, where, record.request, today, spec)
+        _validate_call_args(call, where, record.request, today, spec, state, index)
         state = _apply_call(state, call, where, spec)
     if record.category == "missing_value":
         _validate_pending(record, today, spec)
@@ -282,7 +287,8 @@ def evaluate_record(record: RequestRecord | Mapping[str, object], backend: Backe
     if reasoning or search:
         from musdk.runtime.reasoning import KnownCaseStore, ReasoningAgent
 
-        store = KnownCaseStore(known_cases, fuzzy=fuzzy_known_cases) if known_cases else None
+        store = (KnownCaseStore(ensure_not_heldout(known_cases), fuzzy=fuzzy_known_cases)
+                 if known_cases else None)
         search_options = {}
         if search_depth != 1 or search_width != 3:
             search_options = {"search_depth": search_depth, "search_width": search_width}
@@ -400,8 +406,20 @@ def evaluate_dataset(dataset: object, backend: str = "oracle",
         "decline": outcome_counts["decline"],
         "stuck": outcome_counts["stuck"],
         "per_category": per_category,
+        "latency": _latency_stats(record_backends),
         "records": results,
     }
+
+
+def _latency_stats(backends: Iterable[Backend]) -> dict[str, float | int]:
+    """Mean and p95 of the model decision latency in ms, over every decision the backends answered."""
+    unique = {id(backend): backend for backend in backends}.values()
+    latencies = sorted(decision.latency_s * 1000 for backend in unique
+                       for decision in getattr(backend, "trace", []) if not decision.is_replayed)
+    if not latencies:
+        return {"decisions": 0, "mean_ms": 0.0, "p95_ms": 0.0}
+    p95 = latencies[min(len(latencies) - 1, math.ceil(0.95 * len(latencies)) - 1)]
+    return {"decisions": len(latencies), "mean_ms": sum(latencies) / len(latencies), "p95_ms": p95}
 
 
 def evaluate_file(path: Path | str, backend: str = "oracle", today: date | None = None,
@@ -412,7 +430,7 @@ def evaluate_file(path: Path | str, backend: str = "oracle", today: date | None 
                   calibration: Mapping[str, float] | None = None,
                   thresholds: Mapping[str, float] | None = None,
                   app: AppSpec | str = "todo") -> dict[str, object]:
-    with Path(path).open(encoding="utf-8") as file:
+    with ensure_not_heldout(path).open(encoding="utf-8") as file:
         dataset = json.load(file)
     return evaluate_dataset(dataset, backend, today, model_path, reasoning=reasoning,
                             known_cases=known_cases, search=search,
@@ -556,9 +574,16 @@ def print_summary(report: Mapping[str, object]) -> None:
               f"wrong actions {record['wrong_actions']}")
 
 
+def __getattr__(name: str) -> object:
+    if name == "APP_NAMES":  # read live: apps registered after import still appear
+        return registry.APP_NAMES
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Evaluate an app agent on a labelled request dataset.")
-    parser.add_argument("--app", choices=APP_NAMES, default="todo", help="app to evaluate")
+    parser = argparse.ArgumentParser(prog="python -m musdk.eval",
+                                     description="Evaluate an app agent on a labelled request dataset.")
+    parser.add_argument("--app", choices=registry.APP_NAMES, default="todo", help="app to evaluate")
     parser.add_argument("--file", required=True, type=Path, help="dataset JSON path")
     parser.add_argument("--backend", required=True, choices=("oracle", *backend_names()), help="decision backend")
     parser.add_argument("--model", help="model path or id passed to the backend")
@@ -581,7 +606,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.calibration is not None:
             from musdk.eval.calibration import load_calibration_file
 
-            calibration, thresholds = load_calibration_file(args.calibration)
+            calibration, thresholds = load_calibration_file(ensure_not_heldout(args.calibration))
         search_options = {}
         if args.search_depth != 1 or args.search_width != 3:
             search_options = {"search_depth": args.search_depth, "search_width": args.search_width}

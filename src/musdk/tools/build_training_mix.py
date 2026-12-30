@@ -33,6 +33,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from musdk.eval.folds import ensure_not_heldout
 from musdk.eval.training_data import load_examples, write_examples
 
 CATEGORIES = ("complete_single", "multi_step", "missing_value", "impossible")
@@ -41,6 +42,8 @@ _PRONOUN = re.compile(
     r"\b(it|its|it's|they|them|their|theirs|that|this|these|those)\b", re.IGNORECASE
 )
 _PUNCTUATION = re.compile(r"[^\w\s]+")
+_NUMBER = re.compile(r"\d+")
+DROP_WARNING_FRACTION = 0.5
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,7 @@ class RequestGroup:
 class MixResult:
     rows: list[dict[str, object]]
     report: dict[str, object]
+    warnings: list[str] = field(default_factory=list)
 
 
 def canonical_request_text(text: str) -> str:
@@ -182,6 +186,8 @@ def _is_near_duplicate(text: str, kept: Sequence[str], threshold: float) -> bool
     for other in kept:
         if text == other:
             return True
+        if _NUMBER.findall(text) != _NUMBER.findall(other):
+            continue
         longest = max(len(text), len(other))
         if longest == 0 or min(len(text), len(other)) / longest < threshold:
             continue
@@ -208,7 +214,7 @@ def _category_targets(
     )
     targets: dict[str, int] = {}
     for category in active:
-        target = min(available_by_category[category], int(base * weights[category]))
+        target = min(available_by_category[category], max(1, int(base * weights[category])))
         if category in caps:
             target = min(target, caps[category])
         targets[category] = target
@@ -233,6 +239,25 @@ def _request_repeats(group: RequestGroup, config: MixConfig) -> int:
     if is_hard_request(group):
         factor *= config.oversample_hard
     return _repeat_count(factor, config.seed, f"{group.request_id}\0{group.request_text}")
+
+
+def _mix_warnings(
+    available: Mapping[str, int], selected: Sequence[RequestGroup], config: MixConfig
+) -> list[str]:
+    kept = Counter(group.category for group in selected)
+    warnings: list[str] = []
+    for category in CATEGORIES:
+        if config.category_weights.get(category, 0.0) <= 0:
+            continue
+        if available.get(category, 0) == 0:
+            warnings.append(f"category {category} has no requests in the input")
+            continue
+        dropped = available[category] - kept.get(category, 0)
+        if dropped / available[category] > DROP_WARNING_FRACTION:
+            warnings.append(
+                f"category {category}: dropped {dropped} of {available[category]} requests"
+            )
+    return warnings
 
 
 def build_mix(examples: Iterable[object], config: MixConfig) -> MixResult:
@@ -298,7 +323,7 @@ def build_mix(examples: Iterable[object], config: MixConfig) -> MixResult:
             "hard": config.oversample_hard,
         },
     }
-    return MixResult(output_rows, report)
+    return MixResult(output_rows, report, _mix_warnings(available, selected, config))
 
 
 def _parse_assignments(
@@ -320,8 +345,10 @@ def _parse_assignments(
 
 def _reject_heldout_paths(paths: Sequence[Path], parser: argparse.ArgumentParser) -> None:
     for path in paths:
-        if "heldout" in path.parts:
-            parser.error(f"refusing to use heldout path {path}")
+        try:
+            ensure_not_heldout(path)
+        except ValueError as error:
+            parser.error(str(error))
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -376,6 +403,8 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, json.JSONDecodeError, ValueError, TypeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    for warning in result.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     print(json.dumps(result.report, indent=2, sort_keys=True))
     return 0
 
