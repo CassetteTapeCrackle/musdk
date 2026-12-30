@@ -73,18 +73,19 @@ def test_discover_models_lists_the_three_models_and_lexical_is_always_available(
         assert models[key].available or models[key].hint
 
 
-def test_discover_models_falls_back_to_base_starters_for_table(monkeypatch):
-    monkeypatch.setattr(ui_app.manifest, "is_installed", lambda _name: False)
-    models = {model.key: model for model in ui_app.discover_models("table")}
-    assert list(models) == ["crivo", "laya", "lexical"]
-    assert models["crivo"].manifest_name == "crivo-68m-base-onnx-int8"
-    assert models["laya"].manifest_name == "laya-base-onnx-int8"
-    assert models["crivo"].calibration is None and models["laya"].calibration is None
-    assert models["crivo"].hint == "musdk models fetch crivo-68m-base-onnx-int8"
-    assert models["laya"].hint == "musdk models fetch laya-base-onnx-int8"
-    controller = _controller("table")
-    assert controller._models["crivo"].manifest_name == "crivo-68m-base-onnx-int8"
-    assert controller._models["laya"].manifest_name == "laya-base-onnx-int8"
+def test_discover_models_picks_base_starters_for_table_and_v2_for_todo(monkeypatch):
+    monkeypatch.setattr(ui_app.manifest, "is_installed", lambda name, cache_dir=None: False)
+    todo = {model.key: model for model in ui_app.discover_models("todo")}
+    assert todo["crivo"].manifest_name == "crivo-68m-v2-onnx-int8"
+    assert todo["laya"].manifest_name == "laya-v2-pruned2-onnx-int8"
+    assert todo["crivo"].hint == "musdk models fetch crivo-v2" and todo["laya"].hint == "musdk models fetch laya-v2"
+    assert todo["crivo"].calibration and todo["laya"].calibration
+    table = {model.key: model for model in ui_app.discover_models("table")}
+    assert table["crivo"].manifest_name == "crivo-68m-base-onnx-int8"
+    assert table["laya"].manifest_name == "laya-base-onnx-int8"
+    assert table["crivo"].calibration is None and table["laya"].calibration is None
+    assert table["crivo"].hint == "musdk models fetch crivo-base" and table["laya"].hint == "musdk models fetch laya-base"
+    assert table["crivo"].label == "Crivo 68M Base" and table["laya"].label == "Laya Base"
 
 
 def test_discover_models_skips_unpublished_app_entry_and_uses_published_base(monkeypatch):
@@ -105,6 +106,41 @@ def test_discover_models_handles_empty_manifest_and_defaults_to_lexical(monkeypa
     assert [model.key for model in models] == ["lexical"]
     controller = ui_app.DesktopController("table", today=TODAY)
     assert controller._model_key == "lexical"
+
+
+def test_desktop_controller_uses_app_specific_models_for_table():
+    models = _controller("table")._models
+    assert models["crivo"].manifest_name == "crivo-68m-base-onnx-int8"
+    assert models["laya"].manifest_name == "laya-base-onnx-int8"
+
+
+def test_ui_main_accepts_positional_app_and_model_alias(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ui_app, "launch_desktop", lambda **kwargs: calls.append(kwargs))
+    assert ui_app.main(["table", "--browser", "--model", "crivo-base"]) == 0
+    assert calls[0]["app_name"] == "table" and calls[0]["model_key"] == "crivo" and calls[0]["browser"] is True
+    assert ui_app.main(["--app", "table", "--model", "lexical"]) == 0
+    assert calls[1]["app_name"] == "table" and calls[1]["model_key"] == "lexical"
+    with pytest.raises(SystemExit):
+        ui_app.main(["table", "--app", "todo"])
+    with pytest.raises(SystemExit):  # crivo-v2 is the to-do model, not the one the table app uses
+        ui_app.main(["table", "--model", "crivo-v2"])
+    assert len(calls) == 2
+
+
+def test_ui_main_resolves_a_bundled_known_cases_name(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ui_app, "launch_desktop", lambda **kwargs: calls.append(kwargs))
+    ui_app.main(["todo", "--known-cases-file", "todo"])
+    assert calls[0]["known_cases_file"] == ui_app.bundled_known_cases("todo")
+
+
+@pytest.mark.parametrize("flag", ["--session-file", "--known-cases-file"])
+def test_ui_main_refuses_heldout_paths(monkeypatch, tmp_path, capsys, flag):
+    monkeypatch.setattr(ui_app, "launch_desktop", lambda **kwargs: pytest.fail("must not launch"))
+    with pytest.raises(SystemExit):
+        ui_app.main(["todo", flag, str(tmp_path / "heldout" / "file.json")])
+    assert "heldout" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("app_name", ["todo", "table"])

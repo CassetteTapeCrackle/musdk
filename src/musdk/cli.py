@@ -18,13 +18,21 @@ import shlex
 import subprocess
 import sys
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
-from musdk.resources import PACKAGE_DIR, RESOURCE_DIRS
+from musdk.resources import (
+    PACKAGE_DIR,
+    RESOURCE_DIRS,
+    default_datasets,
+    resolve_calibration,
+    resolve_dataset,
+    resolve_known_cases,
+    resolve_recipe,
+)
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -133,9 +141,35 @@ def _read_dataset(path: Path) -> object:
         return json.load(file)
 
 
-def _app_choice(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--app", choices=_choices(_app_names()), default="todo",
+def _app_choice(parser: argparse.ArgumentParser, *, positional: bool = False) -> None:
+    """Add --app; with positional, also an optional APP argument that --app must agree with."""
+    if positional:
+        parser.add_argument("app_pos", nargs="?", metavar="APP", choices=_choices(_app_names()),
+                            help="registered app (default: todo)")
+    parser.add_argument("--app", choices=_choices(_app_names()), default=None if positional else "todo",
                         help="registered app (default: todo)")
+
+
+def _resolve_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Fold the positional APP and --app into args.app; a mismatch is a usage error."""
+    if args.app_pos and args.app and args.app_pos != args.app:
+        parser.error(f"app {args.app_pos!r} conflicts with --app {args.app}")
+    args.app = args.app_pos or args.app or "todo"
+
+
+def _shortcut_path(raw: str | Path, resolve: Callable[[str | Path], Path]) -> Path:
+    """Resolve a bundled-name shortcut; the sealed-set guard sees the path before and after."""
+    ensure_not_heldout(raw)
+    return ensure_not_heldout(resolve(raw))
+
+
+def _dataset_path(raw: str | Path, app: str) -> Path:
+    return _shortcut_path(raw, lambda value: resolve_dataset(value, app))
+
+
+def _print_warnings(warnings: Sequence[str]) -> None:
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
 
 
 def _add_agent_flags(parser: argparse.ArgumentParser) -> None:
@@ -203,15 +237,12 @@ def _mib(size: int) -> str:
     return f"{size / (1 << 20):.0f} MiB"
 
 
-def _fetch_hint(entry: ModelEntry, path: Path) -> str:
-    parts = ["use it:"]
-    app_scope = getattr(entry, "app", None)
-    if app_scope:
-        parts.append(f"--app {app_scope}")
-    parts.append(f"--backend {entry.backend} --model {path}")
-    if entry.calibration:
-        parts.append(f"--calibration {RESOURCE_DIRS['configs'] / entry.calibration}")
-    return " ".join(parts)
+def _fetch_hint(entry: ModelEntry) -> str:
+    from musdk.models import manifest
+
+    alias = manifest.short_alias(entry)
+    app = f" {entry.app}" if getattr(entry, "app", None) else ""
+    return f"use it: musdk serve{app} --model {alias}  or  musdk eval{app} --model {alias}"
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -219,7 +250,7 @@ def cmd_models(args: argparse.Namespace) -> int:
 
     try:
         if args.action == "list":
-            entries = [{"name": e.name, "backend": e.backend, "description": e.description,
+            entries = [{"name": e.name, "alias": manifest.short_alias(e), "backend": e.backend, "description": e.description,
                         "license": e.license, "license_note": e.license_note, "status": e.status,
                         "download": _mib(e.archive_size), "calibration": e.calibration,
                         "installed": manifest.is_installed(e.name)} for e in manifest.load_manifest().values()]
@@ -227,7 +258,7 @@ def cmd_models(args: argparse.Namespace) -> int:
                 _print_json(entries)
                 return 0
             for entry in entries:
-                print(f"{entry['name']}  backend {entry['backend']}  license {entry['license']}  "
+                print(f"{entry['name']}  alias {entry['alias']}  backend {entry['backend']}  license {entry['license']}  "
                       f"{entry['status']}  {entry['download']}  {'installed' if entry['installed'] else 'not installed'}")
                 print(f"  {entry['description']}")
                 if entry["license_note"]:
@@ -236,10 +267,11 @@ def cmd_models(args: argparse.Namespace) -> int:
         if args.name is None:
             print(f"error: musdk models {args.action} needs a model name", file=sys.stderr)
             return 2
+        entry = manifest.resolve_entry(args.name, app=args.app) or manifest.get_entry(args.name)
         if args.action == "path":
-            entry = manifest.get_entry(args.name)
             if not manifest.is_installed(entry.name):
-                print(f"error: {entry.name} is not installed; run musdk models fetch {entry.name}", file=sys.stderr)
+                print(f"error: {entry.name} is not installed; run musdk models fetch {manifest.short_alias(entry)}",
+                      file=sys.stderr)
                 return 1
             path = manifest.model_dir(entry.name)
             if args.json:
@@ -247,14 +279,13 @@ def cmd_models(args: argparse.Namespace) -> int:
             else:
                 print(path)
             return 0
-        entry = manifest.get_entry(args.name)
         if entry.license_note and not args.json:
             print(f"license {entry.license}: {entry.license_note}")
-        path = manifest.fetch(args.name, args.source, args.force)
+        path = manifest.fetch(entry.name, args.source, args.force)
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    hint = _fetch_hint(entry, path)
+    hint = _fetch_hint(entry)
     if args.json:
         _print_json({"name": entry.name, "path": str(path), "backend": entry.backend,
                      "description": entry.description, "license": entry.license,
@@ -303,11 +334,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if model is not None and not model.exists():
             from musdk.models import manifest
 
-            known = manifest.load_manifest().get(str(model))  # a manifest name stands for its cache directory
+            try:  # a manifest name or alias stands for its cache directory
+                known = manifest.resolve_entry(str(model), app=args.app, prefer_installed=True)
+            except ValueError as error:
+                known = None
+                problems.append(str(error))
             if known is not None:
                 model, backend = manifest.model_dir(known.name), backend or known.backend
         if model is not None:
-            if not model.is_dir():
+            if problems:
+                pass
+            elif not model.is_dir():
                 problems.append(f"model directory {model} does not exist")
             else:
                 if backend is None and args.verify:
@@ -378,6 +415,8 @@ def check_file(path: Path, app: str, today: date | None = None, lexical: bool = 
 
     result: dict[str, object] = {"file": str(path), "app": app}
     try:
+        path = _dataset_path(path, app)
+        result["file"] = str(path)
         dataset = _read_dataset(path)
         result["oracle"] = _oracle_summary(evaluate_dataset(dataset, "oracle", today, app=app))
         if lexical:
@@ -393,7 +432,11 @@ def check_file(path: Path, app: str, today: date | None = None, lexical: bool = 
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    results = [check_file(path, args.app, args.today, args.lexical) for path in args.files]
+    try:
+        files = args.files or default_datasets(args.app, all_splits=True)
+    except ValueError as error:
+        return _print_error(error)
+    results = [check_file(path, args.app, args.today, args.lexical) for path in files]
     passed = all(result["passed"] for result in results)
     report = {"passed": passed, "files": results}
     if args.out is not None:
@@ -423,24 +466,38 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_eval(args: argparse.Namespace) -> int:
     from musdk.eval import evaluate_dataset, print_summary
+    from musdk.models import manifest
 
     calibration = thresholds = None
     try:
-        if args.calibration is not None:
+        path = (ensure_not_heldout(default_datasets(args.app)[0]) if args.file is None
+                else _dataset_path(args.file, args.app))
+        calibration_file = (None if args.calibration is None
+                            else _shortcut_path(args.calibration, resolve_calibration))
+        known_cases = (None if args.known_cases is None
+                       else _shortcut_path(args.known_cases, resolve_known_cases))
+        resolved = manifest.resolve_model_spec(args.model, args.backend, args.app, calibration=calibration_file,
+                                               no_calibration=args.no_calibration)
+        if resolved is None:
+            backend, model_path = args.backend or "oracle", None
+            calibration_file = None if args.no_calibration else calibration_file
+        else:
+            backend, model_path, calibration_file = resolved.backend, resolved.model_path, resolved.calibration
+            _print_warnings(resolved.warnings)
+        if calibration_file is not None:
             from musdk.eval.calibration import load_calibration_file
 
-            calibration, thresholds = load_calibration_file(ensure_not_heldout(args.calibration))
-        known_cases = None if args.known_cases is None else ensure_not_heldout(args.known_cases)
+            calibration, thresholds = load_calibration_file(ensure_not_heldout(calibration_file))
         report = evaluate_dataset(
-            _read_dataset(args.file), args.backend, args.today, args.model,
+            _read_dataset(path), backend, args.today, model_path,
             reasoning=args.reasoning or args.search, known_cases=known_cases, search=args.search,
             search_depth=args.search_depth, search_width=args.search_width,
             fuzzy_known_cases=args.fuzzy_known_cases, calibration=calibration, thresholds=thresholds,
             app=args.app)
     except (OSError, ValueError, ImportError) as error:
         return _print_error(error)
-    meta = {"app": args.app, "dataset": str(args.file), "backend": args.backend, "model": args.model,
-            "calibration": None if args.calibration is None else str(args.calibration)}
+    meta = {"app": args.app, "dataset": str(path), "backend": backend, "model": model_path,
+            "calibration": None if calibration_file is None else str(calibration_file)}
     if args.split is not None:
         meta["split"] = args.split
     report = {**meta, **report}
@@ -460,17 +517,29 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     from musdk.backends.registry import build_backend
     from musdk.eval import calibration as cal
     from musdk.eval import validate_dataset
+    from musdk.models import manifest
 
     if args.max_wrong_actions is not None and args.max_wrong_actions < 0:
         print("error: --max-wrong-actions must be non-negative", file=sys.stderr)
         return 1
+    if args.backend is None and args.model is None:
+        print("error: musdk calibrate needs --backend or --model", file=sys.stderr)
+        return 2
     if args.fold is not None and args.folds is None:
         print("error: --fold needs --folds PATH", file=sys.stderr)
         return 2
     fold = args.fold or "calibration"
     try:
-        backend = build_backend(args.backend, args.model)
-        today, records = validate_dataset(_read_dataset(args.file), args.today, args.app)
+        path = (ensure_not_heldout(default_datasets(args.app)[0]) if args.file is None
+                else _dataset_path(args.file, args.app))
+        resolved = manifest.resolve_model_spec(args.model, args.backend, args.app, allow_calibration=False)
+        if resolved is None:
+            backend_name, model_path = args.backend, None
+        else:
+            backend_name, model_path = resolved.backend, resolved.model_path
+            _print_warnings(resolved.warnings)
+        backend = build_backend(backend_name, model_path)
+        today, records = validate_dataset(_read_dataset(path), args.today, args.app)
         if args.folds is not None:
             fold_map = _require_core().load_fold_map(args.folds, expected_ids=[record.id for record in records])
             chosen = fold_map.ids_in(fold)
@@ -489,7 +558,7 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
                                      max_wrong_actions=args.max_wrong_actions, app=args.app)
     # The report shape is the one `python -m musdk.eval.calibration --json` prints, which
     # load_calibration_file reads back for --calibration.
-    report = {"app": args.app, "dataset": str(args.file), "model": args.model,
+    report = {"app": args.app, "dataset": str(path), "model": model_path,
               **({"folds": str(args.folds), "fold": fold} if args.folds is not None else {}),
               **cal._report(pairs, fitted, metrics, result, backend.name)}
     if args.out is not None:
@@ -665,6 +734,8 @@ def cmd_serve(args: argparse.Namespace, web_argv: Sequence[str]) -> int:
         agent = web.prepare_agent(options)
     except (OSError, ValueError, ImportError) as error:
         return _print_error(error)
+    _print_warnings(options.warnings)
+    print(web.format_startup_summary(options))
     try:
         launch_web(agent, options.session_file, web.launch_kwargs(options))
     except ImportError as error:
@@ -676,18 +747,54 @@ def cmd_serve(args: argparse.Namespace, web_argv: Sequence[str]) -> int:
 # pipeline
 
 
+def _find_ui_script() -> Path | None:
+    """ui/app.py in a source checkout: next to the package, else under the working directory."""
+    for root in (PACKAGE_DIR.parents[1], Path.cwd()):
+        script = root / "ui" / "app.py"
+        if script.is_file():
+            return script
+    return None
+
+
+def cmd_ui(_args: argparse.Namespace, ui_argv: Sequence[str]) -> int:
+    script = _find_ui_script()
+    if script is None:
+        print("error: musdk ui needs a source checkout (ui/app.py); use musdk serve for the chat demo",
+              file=sys.stderr)
+        return 1
+    try:
+        spec = importlib.util.spec_from_file_location("musdk_ui_app", script)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        if str(script.parent) not in sys.path:
+            sys.path.insert(0, str(script.parent))
+        spec.loader.exec_module(module)
+        return int(module.main(list(ui_argv)) or 0)
+    except (OSError, ImportError) as error:
+        return _print_error(error)
+
+
 def cmd_pipeline(args: argparse.Namespace) -> int:
     from musdk import pipeline
 
     def stage_list(raw: str | None) -> tuple[str, ...] | None:
         return None if raw is None else tuple(name.strip() for name in raw.split(",") if name.strip())
 
+    if args.recipe_pos and args.recipe and args.recipe_pos != args.recipe:
+        print(f"error: recipe {args.recipe_pos!r} conflicts with --recipe {args.recipe}", file=sys.stderr)
+        return 2
+    raw = args.recipe_pos or args.recipe
+    if raw is None:
+        print("error: musdk pipeline needs a recipe: musdk pipeline RECIPE", file=sys.stderr)
+        return 2
     only = stage_list(args.only)
     if args.only is not None and not only:
         print("error: --only needs at least one stage name", file=sys.stderr)
         return 2
     try:
-        return pipeline.run_recipe(args.recipe, only=only, skip=stage_list(args.skip) or (),
+        recipe = _shortcut_path(raw, resolve_recipe)
+        return pipeline.run_recipe(recipe, only=only, skip=stage_list(args.skip) or (),
                                    dry_run=args.dry_run, out=args.out)
     except (OSError, ValueError, ImportError) as error:
         return _print_error(error)
@@ -712,15 +819,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     models = commands.add_parser("models", help="list the known model artifacts, fetch one into the user cache")
     models.add_argument("action", choices=("list", "fetch", "path"))
-    models.add_argument("name", nargs="?", help="model name from musdk models list")
+    models.add_argument("name", nargs="?", help="model name or alias from musdk models list")
     models.add_argument("--from", dest="source", metavar="ARCHIVE",
                         help="fetch from this archive path or URL instead of the manifest URL")
+    models.add_argument("--app", choices=_choices(_app_names()), help="pick the model fitted for this app")
     models.add_argument("--force", action="store_true", help="replace an installed copy")
     models.add_argument("--json", action="store_true")
     models.set_defaults(handler=cmd_models)
 
     doctor = commands.add_parser("doctor", help="check the environment and an optional model directory")
     doctor.add_argument("--model", type=Path, help="model artifact directory, or a name from musdk models list")
+    doctor.add_argument("--app", choices=_choices(_app_names()), help="app that picks between model aliases")
     doctor.add_argument("--backend", choices=_choices(_doctor_backends()),
                         help="registered backend; its artifact layout is checked when it has one")
     doctor.add_argument("--verify", action="store_true", help="verify the model's checksums.json")
@@ -728,9 +837,10 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(handler=cmd_doctor)
 
     check = commands.add_parser("check", help="validate datasets against an app contract with the oracle")
-    _app_choice(check)
-    check.add_argument("--file", required=True, action="append", type=Path, dest="files",
-                       help="labelled dataset JSON; repeat for several")
+    _app_choice(check, positional=True)
+    check.add_argument("--file", action="append", type=Path, dest="files",
+                       help="labelled dataset JSON or split name (dev, stress); repeat for several "
+                            "(default: the bundled dev and stress sets)")
     check.add_argument("--today", type=date.fromisoformat, help="override the dataset reference_date")
     check.add_argument("--lexical", action="store_true", help="also run the word-overlap smoke backend")
     check.add_argument("--out", type=Path, help="write the check report JSON here")
@@ -738,11 +848,12 @@ def build_parser() -> argparse.ArgumentParser:
     check.set_defaults(handler=cmd_check)
 
     evaluate = commands.add_parser("eval", help="run an app agent on a labelled dataset")
-    _app_choice(evaluate)
-    evaluate.add_argument("--file", required=True, type=Path, help="dev or stress dataset JSON")
-    evaluate.add_argument("--backend", choices=_choices(_eval_backends()), default="oracle",
-                          help="decision backend")
-    evaluate.add_argument("--model", help="model path or id passed to the backend")
+    _app_choice(evaluate, positional=True)
+    evaluate.add_argument("--file", type=Path, help="dataset JSON or split name (default: the bundled dev set)")
+    evaluate.add_argument("--backend", choices=_choices(_eval_backends()),
+                          help="decision backend (default: oracle, or the model's own)")
+    evaluate.add_argument("--model", help="model path, or a manifest model name or alias")
+    evaluate.add_argument("--no-calibration", action="store_true", help="skip the model's bundled calibration")
     evaluate.add_argument("--today", type=date.fromisoformat, help="override the dataset reference_date")
     _add_agent_flags(evaluate)
     evaluate.add_argument("--split", help="split name stored in the report, for musdk gate")
@@ -751,10 +862,11 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.set_defaults(handler=cmd_eval)
 
     calibrate = commands.add_parser("calibrate", help="fit temperatures and risk thresholds on dev data")
-    _app_choice(calibrate)
-    calibrate.add_argument("--file", required=True, type=Path, help="labelled dev dataset JSON")
-    calibrate.add_argument("--backend", required=True, choices=_choices(_backend_names()))
-    calibrate.add_argument("--model", help="model path or id passed to the backend")
+    _app_choice(calibrate, positional=True)
+    calibrate.add_argument("--file", type=Path, help="labelled dev dataset JSON (default: the bundled dev set)")
+    calibrate.add_argument("--backend", choices=_choices(_backend_names()),
+                           help="registered backend (needed unless --model is a manifest model)")
+    calibrate.add_argument("--model", help="model path, or a manifest model name or alias")
     calibrate.add_argument("--today", type=date.fromisoformat, help="override the dataset reference_date")
     calibrate.add_argument("--max-wrong-actions", type=int, metavar="INT", help="wrong-action budget")
     calibrate.add_argument("--folds", type=Path, metavar="PATH", help="fold map JSON; fit on one fold only")
@@ -816,9 +928,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="local chat demo; takes the flags of python -m musdk.runtime.web (musdk serve --help)",
     ).set_defaults(handler=cmd_serve)
 
+    commands.add_parser(
+        "ui", add_help=False,
+        help="desktop demo from a source checkout; takes the flags of ui/app.py (musdk ui --help)",
+    ).set_defaults(handler=cmd_ui)
+
     pipe = commands.add_parser("pipeline", help="run a JSON recipe: check, export, known-cases, mix, rows, "
                                                 "train, calibrate, eval, gate, build-onnx")
-    pipe.add_argument("--recipe", required=True, type=Path)
+    pipe.add_argument("recipe_pos", nargs="?", metavar="RECIPE", help="recipe path or bundled name (todo-smoke)")
+    pipe.add_argument("--recipe", help="recipe path or bundled name; same as the positional RECIPE")
     pipe.add_argument("--only", help="comma-separated stages to run")
     pipe.add_argument("--skip", help="comma-separated stages to skip")
     pipe.add_argument("--dry-run", action="store_true", help="print the stage commands only")
@@ -856,6 +974,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     if args.command == "serve":
         return cmd_serve(args, extra)
+    if args.command == "ui":
+        return cmd_ui(args, extra)
+    if "app_pos" in args:
+        _resolve_app(parser, args)
     if extra:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
     return args.handler(args)

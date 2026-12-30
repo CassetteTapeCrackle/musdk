@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from musdk.models.artifacts import CHECKSUM_FILE, artifact_checksums, missing_files, sha256_file
-from musdk.resources import PACKAGE_DIR, models_cache_dir
+from musdk.resources import PACKAGE_DIR, RESOURCE_DIRS, models_cache_dir
 
 MANIFEST_PATH = PACKAGE_DIR / "models" / "manifest.json"
 _CHUNK_BYTES = 1 << 20
@@ -85,17 +85,109 @@ def get_entry(name: str) -> ModelEntry:
     return manifest[name]
 
 
-def model_dir(name: str) -> Path:
-    return models_cache_dir() / name
+def model_dir(name: str, cache_dir: Path | None = None) -> Path:
+    return (cache_dir or models_cache_dir()) / name
 
 
-def is_installed(name: str) -> bool:
+def is_installed(name: str, cache_dir: Path | None = None) -> bool:
     """True when the model directory holds its checksum file, its backend layout and every manifest file."""
     entry = load_manifest().get(name)
-    root = model_dir(name)
+    root = model_dir(name, cache_dir)
     if entry is None or not (root / CHECKSUM_FILE).is_file() or missing_files(root, entry.backend):
         return False
     return all((root / relative).is_file() for relative in entry.files)
+
+
+def short_alias(entry: ModelEntry) -> str:
+    """The short name for a manifest entry: ``<family>-v2`` or ``<family>-base`` (the full name otherwise)."""
+    tokens = entry.name.split("-")
+    for variant in ("v2", "base"):
+        if variant in tokens:
+            return f"{entry.family}-{variant}"
+    return entry.name
+
+
+def _aliases(entry: ModelEntry) -> set[str]:
+    return {short_alias(entry)} | ({f"{entry.family}-{entry.app}"} if entry.app else set())
+
+
+def resolve_entry(name: str, app: str | None = None, *, prefer_installed: bool = False) -> ModelEntry | None:
+    """The manifest entry a name stands for, or None when the name is not a manifest model.
+
+    Matches an exact entry name, then a short alias (``laya-v2``, ``laya-base``, ``laya-todo``), then a bare
+    family (``laya``). A bare family needs an app: it picks the entry fitted for that app, else the general
+    one, and with prefer_installed the first of those that is installed.
+    """
+    entries = load_manifest()
+    if name in entries:
+        return entries[name]
+    for entry in entries.values():
+        if name in _aliases(entry):
+            return entry
+    family = [entry for entry in entries.values() if entry.family == name]
+    if not family:
+        return None
+    if app is None:
+        if len(family) > 1:
+            raise ModelFetchError(
+                f"{name!r} names several models; choose one of {', '.join(map(short_alias, family))} or pass --app"
+            )
+        return family[0]
+    ordered = [e for e in family if e.app == app] + [e for e in family if e.app is None]
+    if not ordered:
+        raise ModelFetchError(f"no {name} model fits the {app} app; choose from {', '.join(map(short_alias, family))}")
+    if prefer_installed:
+        return next((entry for entry in ordered if is_installed(entry.name)), ordered[0])
+    return ordered[0]
+
+
+def default_installed_model(app: str, *, cache_dir: Path | None = None) -> ModelEntry | None:
+    """The first installed model fitted for app, else the first installed general one, else None."""
+    entries = load_manifest().values()
+    installed = [entry for entry in entries if is_installed(entry.name, cache_dir)]
+    return next((e for e in installed if e.app == app), None) or next((e for e in installed if e.app is None), None)
+
+
+@dataclass(frozen=True)
+class ResolvedModel:
+    backend: str
+    model_path: str | None
+    calibration: Path | None
+    entry: ModelEntry | None
+    warnings: tuple[str, ...] = ()
+
+
+def resolve_model_spec(
+    model: str | None, backend: str | None, app: str, *, require_installed: bool = True,
+    allow_calibration: bool = True, calibration: Path | None = None, no_calibration: bool = False,
+) -> ResolvedModel | None:
+    """Turn a --model value into a backend, a model path and a calibration, or None when no model is given.
+
+    An existing path wins over any manifest name and needs --backend. A manifest name or alias fills in
+    its backend, its cache path and its fitted calibration; an explicit calibration always wins and
+    no_calibration drops it. A model fitted for another app gets no automatic calibration and a warning.
+    """
+    if model is None:
+        return None
+    chosen = None if no_calibration else calibration
+    entry = None if Path(model).exists() else resolve_entry(model, app=app, prefer_installed=require_installed)
+    if entry is None:
+        if backend is None:
+            raise ValueError(f"cannot tell which backend runs {model!r}: pass --backend, or use a manifest model name")
+        return ResolvedModel(backend, model, chosen, None)
+    if backend is not None and backend != entry.backend:
+        raise ValueError(f"--backend {backend} conflicts with {entry.name}, which runs on {entry.backend}")
+    if require_installed and not is_installed(entry.name):
+        raise ModelFetchError(f"{entry.name} is not installed; run musdk models fetch {short_alias(entry)}")
+    warnings: list[str] = []
+    fitted = entry.app in (None, app)
+    if not fitted:
+        general = next((e for e in load_manifest().values() if e.family == entry.family and e.app is None), None)
+        hint = f"; use {short_alias(general)} for {app}" if general else ""
+        warnings.append(f"{entry.name} is fitted for the {entry.app} app only, so its calibration is not applied to {app}{hint}")
+    if chosen is None and not no_calibration and allow_calibration and fitted and entry.calibration:
+        chosen = RESOURCE_DIRS["configs"] / entry.calibration
+    return ResolvedModel(entry.backend, str(model_dir(entry.name)), chosen, entry, tuple(warnings))
 
 
 def verify_files(root: Path, entry: ModelEntry) -> list[str]:

@@ -5,8 +5,9 @@ DesktopController holds one chat session, the active model and live memory telem
 plain dicts, so the same methods serve window.pywebview.api (DesktopBridge) and the local JSON
 endpoints of start_ui_server (the --browser mode, which needs no pywebview).
 
+    musdk ui                      # the to-do app in a window
+    musdk ui table --browser      # the table app in a browser tab
     uv run python ui/app.py --app todo --model lexical
-    uv run python ui/app.py --app table --browser
 """
 
 from __future__ import annotations
@@ -37,8 +38,9 @@ except ImportError:  # Windows has no resource module
 from musdk.backends.registry import build_backend
 from musdk.contract import registry
 from musdk.eval.calibration import CalibratedBackend, Calibration, load_calibration_file
+from musdk.eval.folds import ensure_not_heldout
 from musdk.models import manifest
-from musdk.resources import RESOURCE_DIRS
+from musdk.resources import RESOURCE_DIRS, resolve_known_cases
 from musdk.runtime import chat
 from musdk.runtime.agent import TOOL_QUESTION, Agent, Settings
 from musdk.runtime.decision import Backend
@@ -132,15 +134,30 @@ def discover_models(app_name: str = "todo") -> list[ModelInfo]:
         installed = manifest.is_installed(entry.name)
         hint = ""
         if not installed:
-            hint = f"musdk models fetch {entry.name}"
+            hint = f"musdk models fetch {manifest.short_alias(entry)}"
         elif not has_onnxruntime:
             hint = "uv sync --extra model"
         calibration = str(RESOURCE_DIRS["configs"] / entry.calibration) if entry.calibration else None
-        models.append(ModelInfo(key, label, entry.name, entry.backend,
-                                round(entry.archive_size / (1024 * 1024), 1),
-                                entry.license, calibration, installed, installed and has_onnxruntime, hint))
+        models.append(ModelInfo(key, label if entry.app else f"{label} Base", entry.name, entry.backend,
+                                round(entry.archive_size / (1024 * 1024), 1), entry.license, calibration,
+                                installed, installed and has_onnxruntime, hint))
     models.append(ModelInfo("lexical", "Lexical", None, "lexical", 0, "AGPL-3.0-only", None, True, True))
     return models
+
+
+def normalize_model_key(raw: str | None, app_name: str = "todo") -> str | None:
+    """A model key (crivo, laya, lexical) for a key, manifest name or alias; ValueError when it does not fit app_name."""
+    if raw is None or raw in MODEL_ORDER:
+        return raw
+    entry = manifest.resolve_entry(raw, app=app_name)
+    if entry is None:
+        raise ValueError(f"unknown model {raw!r}; choose from {', '.join(MODEL_ORDER)} or a manifest alias")
+    for model in discover_models(app_name):
+        if model.manifest_name == entry.name:
+            return model.key
+    fitted = manifest.resolve_entry(entry.family, app=app_name)
+    raise ValueError(f"{raw!r} is not the {entry.family} model the {app_name} app uses; "
+                     f"pass {entry.family} or {manifest.short_alias(fitted)}")
 
 
 class DesktopController:
@@ -167,6 +184,7 @@ class DesktopController:
         self._lock = threading.Lock()
         self._telemetry_lock = threading.Lock()
         self._models = {model.key: model for model in discover_models(app_name)}
+        model_key = normalize_model_key(model_key, app_name)
         if model_key is None:
             model_key = next(key for key in MODEL_ORDER if key in self._models and self._models[key].available)
         problem = self._model_problem(model_key)
@@ -590,22 +608,35 @@ def launch_desktop(app_name: str = "todo", model_key: str | None = None, glass: 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ui/app.py", description="MuSDK desktop demo.")
-    parser.add_argument("--app", choices=("todo", "table"), default="todo")
-    parser.add_argument("--model", choices=MODEL_ORDER, help="default: the first available of crivo, laya, lexical")
+    names = registry.app_names()
+    parser.add_argument("app_pos", nargs="?", metavar="APP", choices=names, help="registered app (default: todo)")
+    parser.add_argument("--app", choices=names, default=None, help="registered app (default: todo)")
+    parser.add_argument("--model", metavar="MODEL",
+                        help="crivo, laya, lexical or a manifest alias such as crivo-base "
+                             "(default: the first available of crivo, laya, lexical)")
     parser.add_argument("--glass", choices=GLASS_MODES, default="clear")
     parser.add_argument("--reasoning", action=argparse.BooleanOptionalAction, default=True,
                         help="run the reasoning layer (default: on; pass --no-reasoning to disable)")
     parser.add_argument("--known-cases", action="store_true",
                         help="replay the bundled known-case store (implies --reasoning)")
     parser.add_argument("--known-cases-file", type=Path, metavar="PATH",
-                        help="custom known-cases JSON (implies --known-cases and --reasoning)")
+                        help="custom known-cases JSON or a bundled name such as todo "
+                             "(implies --known-cases and --reasoning)")
     parser.add_argument("--session-file", type=Path, help="JSON session file kept across restarts")
     parser.add_argument("--browser", action="store_true", help="open a browser tab instead of a window")
     parser.add_argument("--port", type=int, default=0, help="local port (default: any free port)")
     args = parser.parse_args(argv)
+    if args.app_pos and args.app and args.app_pos != args.app:
+        parser.error(f"app {args.app_pos!r} conflicts with --app {args.app}")
+    app_name = args.app_pos or args.app or "todo"
     try:
-        launch_desktop(args.app, args.model, args.glass, args.reasoning, args.session_file, args.browser, args.port,
-                       args.known_cases, args.known_cases_file)
+        known_cases_file = None
+        if args.known_cases_file is not None:
+            known_cases_file = ensure_not_heldout(resolve_known_cases(ensure_not_heldout(args.known_cases_file)))
+        session_file = ensure_not_heldout(args.session_file) if args.session_file is not None else None
+        launch_desktop(app_name=app_name, model_key=normalize_model_key(args.model, app_name), glass=args.glass,
+                       reasoning=args.reasoning, session_file=session_file, browser=args.browser,
+                       port=args.port, known_cases=args.known_cases, known_cases_file=known_cases_file)
     except ValueError as error:
         parser.error(str(error))
     return 0

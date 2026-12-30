@@ -9,6 +9,8 @@ from musdk.apps import table, todo
 from musdk.backends.lexical import LexicalBackend
 from musdk.contract.registry import get_app
 from musdk.eval.calibration import CalibratedBackend
+from musdk.models import manifest
+from musdk.resources import RESOURCE_DIRS
 from musdk.runtime import chat, web
 from musdk.runtime.agent import Agent
 from musdk.runtime.reasoning import ReasoningAgent
@@ -77,7 +79,7 @@ def test_choose_web_options_parses_search_and_fuzzy_known_cases(tmp_path):
     ], tmp_path)
 
     assert options == web.WebOptions(
-        "bekko", None, None, False, known, True, True)
+        "bekko", None, None, True, known, True, True)
 
 
 def test_choose_web_options_parses_app_choice(tmp_path):
@@ -221,7 +223,7 @@ def test_known_cases_without_reasoning_or_search_is_an_error(tmp_path, capsys):
     known.write_text("{}", encoding="utf-8")
 
     with pytest.raises(SystemExit):
-        web.choose_web_options(["--lexical", "--known-cases", str(known)], tmp_path)
+        web.choose_web_options(["--lexical", "--no-reasoning", "--known-cases", str(known)], tmp_path)
 
     assert "--known-cases only works with --reasoning or --search" in capsys.readouterr().err
 
@@ -265,3 +267,120 @@ def test_prepare_agent_records_the_selected_spec(monkeypatch):
 
     assert plain.app_spec is get_app("table")
     assert reasoning.app_spec is get_app("table")
+
+
+LAYA = "laya-v2-pruned2-onnx-int8"
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """Pretend the given manifest models are installed in a temporary cache."""
+    cache = tmp_path / "cache"
+    names: set[str] = set()
+    monkeypatch.setenv("MUSDK_CACHE_DIR", str(cache))
+    monkeypatch.setattr(manifest, "is_installed", lambda name, cache_dir=None: name in names)
+    monkeypatch.setattr(web, "_onnxruntime_available", lambda: True)
+    return cache / "models", names
+
+
+def test_choose_web_options_accepts_positional_app_and_rejects_conflict(tmp_path, capsys):
+    assert web.choose_web_options(["table", "--lexical"], tmp_path).app == "table"
+    assert web.choose_web_options(["table", "--app", "table", "--lexical"], tmp_path).app == "table"
+    with pytest.raises(SystemExit):
+        web.choose_web_options(["table", "--app", "todo", "--lexical"], tmp_path)
+    assert "table" in capsys.readouterr().err
+
+
+def test_choose_web_options_reasoning_defaults_on_and_no_reasoning_disables_it(tmp_path, capsys):
+    known = tmp_path / "known.json"
+    known.write_text("{}", encoding="utf-8")
+
+    assert web.choose_web_options(["--lexical"], tmp_path).reasoning is True
+    assert web.choose_web_options(["--lexical", "--no-reasoning"], tmp_path).reasoning is False
+    with pytest.raises(SystemExit):
+        web.choose_web_options(["--lexical", "--no-reasoning", "--known-cases", str(known)], tmp_path)
+    assert "--known-cases only works with --reasoning or --search" in capsys.readouterr().err
+    options = web.choose_web_options(
+        ["--lexical", "--no-reasoning", "--search", "--known-cases", str(known)], tmp_path)
+    assert (options.reasoning, options.search, options.known_cases) == (False, True, known)
+
+
+def test_choose_web_options_resolves_manifest_alias_and_auto_calibration(tmp_path, installed):
+    cache, names = installed
+    names.add(LAYA)
+
+    options = web.choose_web_options(["--model", "laya"], tmp_path)
+    assert options.backend_name == "laya-onnx"
+    assert options.model_path == str(cache / LAYA)
+    assert options.calibration == RESOURCE_DIRS["configs"] / "laya-v2.json"
+    assert options.model_alias == "laya-v2"
+    assert options.warnings == ()
+
+    assert web.choose_web_options(["--model", "laya", "--no-calibration"], tmp_path).calibration is None
+
+    other = web.choose_web_options(["table", "--model", "laya-v2"], tmp_path)
+    assert other.calibration is None
+    assert len(other.warnings) == 1 and "table" in other.warnings[0]
+
+
+def test_choose_web_options_reports_a_model_that_is_not_installed(tmp_path, installed, capsys):
+    with pytest.raises(SystemExit):
+        web.choose_web_options(["--model", "laya"], tmp_path)
+    assert "musdk models fetch laya-v2" in capsys.readouterr().err
+
+
+def test_choose_web_options_auto_picks_installed_manifest_model_when_models_dir_set(tmp_path, installed):
+    cache, names = installed
+    names.add(LAYA)
+    isolated = tmp_path / "isolated"
+    isolated.mkdir()
+
+    picked = web.choose_web_options([], isolated, models_dir=cache)
+    assert (picked.backend_name, picked.model_path, picked.model_alias) == (
+        "laya-onnx", str(cache / LAYA), "laya-v2")
+    assert picked.calibration == RESOURCE_DIRS["configs"] / "laya-v2.json"
+    assert web.choose_web_options(["--no-calibration"], isolated, models_dir=cache).calibration is None
+
+    todo_only = web.choose_web_options(["table"], isolated, models_dir=cache)
+    assert (todo_only.backend_name, todo_only.model_path) == ("lexical", None)
+
+    assert web.choose_web_options([], isolated).backend_name == "lexical"
+    (isolated / "manifest.json").write_text("{}", encoding="utf-8")
+    assert web.choose_web_options([], isolated).backend_name == "bekko"
+    assert web.choose_web_options([], isolated, models_dir=cache).backend_name == "laya-onnx"
+
+
+def test_choose_web_options_skips_the_auto_pick_without_onnxruntime(tmp_path, installed, monkeypatch):
+    cache, names = installed
+    names.add(LAYA)
+    monkeypatch.setattr(web, "_onnxruntime_available", lambda: False)
+
+    assert web.choose_web_options([], tmp_path, models_dir=cache).backend_name == "lexical"
+
+
+def test_choose_web_options_resolves_bundled_calibration_and_known_cases_names(tmp_path):
+    options = web.choose_web_options(
+        ["--lexical", "--calibration", "laya-v2", "--known-cases", "todo"], tmp_path)
+
+    assert options.calibration == RESOURCE_DIRS["configs"] / "laya-v2.json"
+    assert options.known_cases == RESOURCE_DIRS["examples"] / "known_cases" / "todo.json"
+
+
+def test_format_startup_summary_reports_active_setup_and_lexical_tip(tmp_path):
+    model = web.WebOptions(
+        "laya-onnx", "/cache/laya", RESOURCE_DIRS["configs"] / "laya-v2.json", True,
+        search=True, app="table", model_alias="laya-v2")
+    text = web.format_startup_summary(model)
+    assert "table" in text and "laya-v2" in text and "laya-onnx" in text
+    assert "laya-v2.json" in text and "reasoning: on" in text and "search" in text
+    assert "musdk models fetch" not in text
+
+    fallback = web.format_startup_summary(web.choose_web_options(["--no-reasoning"], tmp_path))
+    assert "lexical" in fallback and "calibration: none" in fallback and "reasoning: off" in fallback
+    assert "musdk models fetch" in fallback
+
+
+@pytest.mark.parametrize("flag", ["--known-cases", "--calibration", "--session-file"])
+def test_choose_web_options_refuses_heldout_paths_before_probing(tmp_path, flag):
+    with pytest.raises(ValueError, match="heldout"):
+        web.choose_web_options(["--lexical", flag, str(tmp_path / "heldout" / "file.json")], tmp_path)
