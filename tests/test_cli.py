@@ -510,11 +510,11 @@ def test_models_fetch_hint_uses_manifest_app_scope(monkeypatch, tmp_path, capsys
     from musdk.models import manifest
 
     scoped = SimpleNamespace(
-        name="notes-v1", backend="crivo-onnx", description="General starter",
+        name="notes-v1", family="crivo", backend="crivo-onnx", description="General starter",
         license="Apache-2.0", license_note="Apache-2.0.", calibration="notes.json", app="notes",
     )
     general = SimpleNamespace(
-        name="base-v1", backend="crivo-onnx", description="Base model mentioning todo in text",
+        name="base-v1", family="crivo", backend="crivo-onnx", description="Base model mentioning todo in text",
         license="Apache-2.0", license_note="", calibration=None, app=None,
     )
     entries = {scoped.name: scoped, general.name: general}
@@ -523,18 +523,18 @@ def test_models_fetch_hint_uses_manifest_app_scope(monkeypatch, tmp_path, capsys
 
     assert cli.main(["models", "fetch", scoped.name]) == 0
     out = capsys.readouterr().out
-    assert "use it: --app notes --backend crivo-onnx --model " in out
+    assert "use it: musdk serve notes --model notes-v1" in out
     assert "note: this model and calibration are fitted for the notes app only" in out
     assert cli.main(["models", "fetch", scoped.name, "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["path"] == str(tmp_path)
-    assert payload["use_it"].startswith("--app notes --backend crivo-onnx")
+    assert payload["use_it"].startswith("musdk serve notes --model notes-v1")
     assert payload["license_note"]
 
     assert cli.main(["models", "fetch", general.name]) == 0
     out = capsys.readouterr().out
-    assert "use it: --backend crivo-onnx --model " in out
-    assert "--app " not in out
+    assert "use it: musdk serve --model crivo-base" in out
+    assert "notes" not in out
     assert "note:" not in out
 
 
@@ -700,3 +700,184 @@ def test_check_prints_why_an_oracle_record_failed(tmp_path, monkeypatch, capsys)
     assert cli.main(["check", "--file", str(DEV), "--json"]) == 1
     oracle = json.loads(capsys.readouterr().out)["files"][0]["oracle"]
     assert list(oracle["failed_reasons"]) == ["r-7"]
+
+
+# streamlined commands: aliases, bundled defaults, shortcuts
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """Pretend the named manifest models are installed in a temporary cache."""
+    from musdk.models import manifest
+
+    names: set[str] = set()
+    monkeypatch.setenv("MUSDK_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(manifest, "is_installed", lambda name, cache_dir=None: name in names)
+    return tmp_path / "cache" / "models", names
+
+
+LAYA = "laya-v2-pruned2-onnx-int8"
+
+
+def test_models_list_includes_aliases_and_fetch_path_accept_aliases(monkeypatch, tmp_path, capsys, installed):
+    from musdk.models import manifest
+
+    assert cli.main(["models", "list", "--json"]) == 0
+    aliases = {entry["name"]: entry["alias"] for entry in json.loads(capsys.readouterr().out)}
+    assert aliases[LAYA] == "laya-v2"
+    assert cli.main(["models", "list"]) == 0
+    assert "alias laya-v2" in capsys.readouterr().out
+
+    fetched = []
+    monkeypatch.setattr(manifest, "fetch", lambda name, source, force: fetched.append(name) or tmp_path)
+    assert cli.main(["models", "fetch", "laya-v2", "--from", "archive.tar.gz"]) == 0
+    assert fetched == [LAYA]
+    assert f"installed {LAYA} at" in capsys.readouterr().out
+
+    _, names = installed
+    names.add(LAYA)
+    monkeypatch.setattr(manifest, "model_dir", lambda name, cache_dir=None: tmp_path)
+    assert cli.main(["models", "path", "laya", "--app", "todo", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["name"] == LAYA
+
+    assert cli.main(["models", "fetch", "laya"]) == 1
+    err = capsys.readouterr().err
+    assert "laya-v2" in err
+    assert "--app" in err
+
+
+def test_doctor_resolves_model_alias(monkeypatch, tmp_path, capsys):
+    from musdk.models import manifest
+
+    monkeypatch.setattr(manifest, "model_dir", lambda name, cache_dir=None: tmp_path / name)
+    assert cli.main(["doctor", "--model", "laya-v2", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)["model"]
+    assert (report["path"], report["backend"]) == (str(tmp_path / LAYA), "laya-onnx")
+    assert cli.main(["doctor", "--model", "laya", "--app", "todo", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["model"]["path"] == str(tmp_path / LAYA)
+    assert cli.main(["doctor", "--model", "laya", "--json"]) == 1
+    problems = json.loads(capsys.readouterr().out)["model"]["problems"]
+    assert any("--app" in problem for problem in problems)
+
+
+def test_check_defaults_to_bundled_datasets_and_accepts_positional_app_and_split(monkeypatch, capsys):
+    seen = []
+    real = cli.check_file
+
+    def spy(path, app, today=None, lexical=False):
+        result = real(path, app, today, lexical)
+        seen.append((app, Path(result["file"])))
+        return result
+
+    monkeypatch.setattr(cli, "check_file", spy)
+    data = RESOURCE_DIRS["data"]
+    assert cli.main(["check"]) == 0
+    assert seen == [("todo", data / "todo/dev/requests.json"), ("todo", data / "todo/stress/requests.json")]
+    seen.clear()
+    assert cli.main(["check", "table"]) == 0
+    assert seen == [("table", TABLE)]
+    seen.clear()
+    assert cli.main(["check", "--file", "dev"]) == 0
+    assert seen == [("todo", DEV)]
+    assert cli.main(["check", "--file", "heldout/x.json", "--json"]) == 1
+    assert "heldout" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["check", "table", "--app", "todo"])
+    assert exit_info.value.code == 2
+
+
+def test_eval_defaults_file_resolves_split_and_auto_wires_manifest_model(monkeypatch, capsys, installed):
+    from musdk import eval as eval_module
+
+    assert cli.main(["eval", "table", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert (report["app"], report["backend"]) == ("table", "oracle")
+    assert report["dataset"].endswith("table/requests.json")
+    assert report["total"] == report["task_successes"] > 0
+    assert cli.main(["eval", "--file", "stress", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["dataset"].endswith("todo/stress/requests.json")
+
+    cache, names = installed
+    names.add(LAYA)
+    calls = []
+
+    def fake_evaluate(dataset, backend, today, model_path, **kwargs):
+        calls.append((backend, model_path, kwargs["calibration"], kwargs["app"]))
+        return {"total": 0}
+
+    monkeypatch.setattr(eval_module, "evaluate_dataset", fake_evaluate)
+    assert cli.main(["eval", "--model", "laya", "--file", "dev", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["calibration"].endswith("laya-v2.json")
+    backend, model_path, calibration, app = calls[-1]
+    assert (backend, model_path, app) == ("laya-onnx", str(cache / LAYA), "todo")
+    assert calibration
+
+    assert cli.main(["eval", "--model", "laya", "--no-calibration", "--json"]) == 0
+    assert calls[-1][2] is None
+    capsys.readouterr()
+
+    assert cli.main(["eval", "--app", "table", "--model", "laya-v2", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert "todo" in captured.err
+    assert calls[-1][2] is None
+    assert calls[-1][3] == "table"
+
+
+def test_calibrate_accepts_default_file_and_manifest_model_without_backend(monkeypatch, capsys, installed):
+    from musdk.backends import registry as backend_registry
+
+    built = []
+
+    def fake_build(backend, model):
+        built.append((backend, model))
+        raise ImportError("stop here")
+
+    monkeypatch.setattr(backend_registry, "build_backend", fake_build)
+    cache, names = installed
+    names.add(LAYA)
+    assert cli.main(["calibrate", "--model", "laya"]) == 1
+    assert built == [("laya-onnx", str(cache / LAYA))]
+    assert cli.main(["calibrate"]) == 2
+    assert "--backend" in capsys.readouterr().err
+
+
+def test_pipeline_accepts_positional_recipe_and_bundled_name(capsys):
+    assert cli.main(["pipeline", "todo-smoke", "--dry-run"]) == 0
+    assert cli.main(["pipeline", "--recipe", "todo-smoke", "--dry-run"]) == 0
+    assert cli.main(["pipeline", "todo-smoke", "--recipe", "todo-smoke", "--dry-run"]) == 0
+    capsys.readouterr()
+    assert cli.main(["pipeline", "heldout/r.json"]) == 1
+    assert "heldout" in capsys.readouterr().err
+    assert cli.main(["pipeline"]) == 2
+    assert cli.main(["pipeline", "todo-smoke", "--recipe", "table-smoke"]) == 2
+
+
+def test_serve_prints_startup_summary_and_warnings(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "launch_web", lambda *args, **kwargs: None)
+    assert cli.main(["serve", "table", "--lexical"]) == 0
+    out = capsys.readouterr().out
+    assert "app: table" in out
+    assert "lexical" in out
+
+    from musdk.runtime import web
+
+    monkeypatch.setattr(web, "prepare_agent", lambda options: object())
+    names = {LAYA}
+    monkeypatch.setattr(web.manifest, "is_installed", lambda name, cache_dir=None: name in names)
+    assert cli.main(["serve", "table", "--model", "laya-v2"]) == 0
+    captured = capsys.readouterr()
+    assert "warning:" in captured.err
+    assert "todo" in captured.err
+    assert "model: laya-v2 (laya-onnx)" in captured.out
+
+
+def test_ui_forwards_to_checkout_script_and_errors_cleanly_when_absent(monkeypatch, tmp_path, capsys):
+    script = tmp_path / "app.py"
+    script.write_text("calls = []\n\ndef main(argv):\n    calls.append(argv)\n    return 3\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "_find_ui_script", lambda: script)
+    assert cli.main(["ui", "table", "--browser"]) == 3
+    assert sys.modules["musdk_ui_app"].calls == [["table", "--browser"]]
+    monkeypatch.setattr(cli, "_find_ui_script", lambda: None)
+    assert cli.main(["ui", "table"]) == 1
+    assert "musdk serve" in capsys.readouterr().err
