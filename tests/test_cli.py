@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -366,3 +368,251 @@ def test_serve_without_the_demo_extra_names_the_extra(monkeypatch, capsys):
     monkeypatch.setattr(cli, "launch_web", no_gradio)
     assert cli.main(["serve", "--lexical"]) == 1
     assert "musdk-ai[demo]" in capsys.readouterr().err
+
+
+# doctor, models, plugins, heldout guards and the other CLI fixes
+
+
+def _run_cli(*argv: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, "-m", "musdk.cli", *argv], capture_output=True, text=True,
+                          env={**os.environ, **(env or {})}, check=False)
+
+
+def test_doctor_lists_the_backend_packages(capsys):
+    cli.main(["doctor", "--json"])
+    packages = json.loads(capsys.readouterr().out)["packages"]
+    assert {"huggingface_hub", "laya", "gliner2"} <= set(packages)
+
+
+def test_doctor_fails_when_a_bundled_resource_is_missing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "RESOURCE_DIRS", {**RESOURCE_DIRS, "recipes": tmp_path / "gone"})
+    assert cli.main(["doctor"]) == 1
+    out = capsys.readouterr().out
+    assert "recipes MISSING" in out
+    assert "missing resource directory recipes" in out
+
+
+def test_doctor_backend_without_model_reports_its_layout(capsys):
+    assert cli.main(["doctor", "--backend", "crivo-onnx", "--json"]) == 0
+    backend = json.loads(capsys.readouterr().out)["backend"]
+    assert backend["registered"] is True
+    assert "model.onnx" in backend["artifact_layout"]
+    assert cli.main(["doctor", "--backend", "lexical"]) == 0
+    assert "backend lexical: registered, no artifact layout" in capsys.readouterr().out
+
+
+def test_doctor_accepts_a_plugin_backend_without_an_artifact_layout(monkeypatch, capsys, tmp_path):
+    from musdk.backends import registry as backend_registry
+
+    monkeypatch.setitem(backend_registry._PLUGINS, "plug", lambda path, **kwargs: None)
+    assert cli.main(["doctor", "--backend", "plug", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["backend"] == {"name": "plug", "registered": True,
+                                                              "artifact_layout": None}
+    assert cli.main(["doctor", "--model", str(tmp_path), "--backend", "plug", "--json"]) == 0
+    model = json.loads(capsys.readouterr().out)["model"]
+    assert model["problems"] == []
+    assert "no artifact layout" in model["warnings"][0]
+
+
+def test_doctor_verify_infers_the_layout_from_the_files(tmp_path, capsys):
+    for name in artifacts.ARTIFACT_LAYOUTS["crivo-onnx"]:
+        (tmp_path / name).write_text(name)
+    artifacts.write_checksums(tmp_path)
+    assert cli.main(["doctor", "--model", str(tmp_path), "--verify", "--json"]) == 0
+    model = json.loads(capsys.readouterr().out)["model"]
+    assert (model["backend"], model["warnings"]) == ("crivo-onnx", [])
+
+
+def test_doctor_verify_warns_when_the_layout_cannot_be_inferred(tmp_path, capsys):
+    (tmp_path / "tokenizer.json").write_text("{}")
+    artifacts.write_checksums(tmp_path)
+    assert cli.main(["doctor", "--model", str(tmp_path), "--verify", "--json"]) == 0
+    warnings = json.loads(capsys.readouterr().out)["model"]["warnings"]
+    assert "could not be inferred" in warnings[0]
+
+
+def test_models_list_shows_description_and_license_note(capsys):
+    assert cli.main(["models", "list", "--json"]) == 0
+    entries = json.loads(capsys.readouterr().out)
+    assert all(entry["description"] and "license_note" in entry for entry in entries)
+    assert cli.main(["models", "list"]) == 0
+    out = capsys.readouterr().out
+    assert entries[0]["description"] in out
+    assert f"license note: {entries[0]['license_note']}" in out
+
+
+def test_models_fetch_hint_names_the_todo_app(monkeypatch, tmp_path, capsys):
+    from musdk.models import manifest
+
+    monkeypatch.setattr(manifest, "fetch", lambda *args: tmp_path)
+    name = next(iter(manifest.load_manifest()))
+    assert cli.main(["models", "fetch", name]) == 0
+    out = capsys.readouterr().out
+    assert "use it: --app todo --backend " in out
+    assert "fine-tuned for the todo app" in out
+    assert cli.main(["models", "fetch", name, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["path"] == str(tmp_path)
+    assert payload["use_it"].startswith("--app todo --backend")
+    assert payload["license_note"]
+
+
+def test_models_path_json(monkeypatch, tmp_path, capsys):
+    from musdk.models import manifest
+
+    name = next(iter(manifest.load_manifest()))
+    monkeypatch.setattr(manifest, "is_installed", lambda _name: True)
+    monkeypatch.setattr(manifest, "model_dir", lambda _name: tmp_path)
+    assert cli.main(["models", "path", name, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"name": name, "path": str(tmp_path), "installed": True}
+
+
+@pytest.mark.parametrize(("variable", "group"), [("MUSDK_APPS", "app"), ("MUSDK_BACKENDS", "backend"),
+                                                 ("MUSDK_MODELS", "model")])
+def test_a_broken_plugin_leaves_version_help_and_doctor_working(tmp_path, variable, group):
+    (tmp_path / f"broken_{group}.py").write_text("def oops(:\n")
+    env = {variable: f"broken_{group}", "PYTHONPATH": str(tmp_path)}
+    assert _run_cli("--version", env=env).returncode == 0
+    assert _run_cli("--help", env=env).returncode == 0
+    doctor = _run_cli("doctor", env=env)
+    assert doctor.returncode == 1
+    assert "Traceback" not in doctor.stderr
+    assert f"broken_{group} named in {variable}" in doctor.stdout
+    apps = _run_cli("apps", env=env)
+    assert apps.returncode == 1
+    assert "Traceback" not in apps.stderr
+    assert apps.stderr.startswith(f"error: could not load plugin module broken_{group} named in {variable}")
+
+
+@pytest.mark.parametrize("flag", ["--calibration", "--known-cases"])
+def test_eval_refuses_heldout_calibration_and_known_cases(flag, capsys):
+    assert cli.main(["eval", "--file", str(DEV), flag, "heldout/x.json"]) == 1
+    assert "refusing heldout path" in capsys.readouterr().err
+
+
+def test_serve_refuses_a_heldout_session_file(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "launch_web", lambda *a: pytest.fail("must not launch"))
+    assert cli.main(["serve", "--lexical", "--session-file", "heldout/session.json"]) == 1
+    assert "refusing heldout path" in capsys.readouterr().err
+
+
+def test_export_and_teacher_report_heldout_paths_cleanly(tmp_path, capsys):
+    assert cli.main(["export", "--file", "heldout/requests.json", "--out", str(tmp_path / "o.jsonl")]) == 1
+    assert capsys.readouterr().err.startswith("error: refusing heldout path")
+    assert cli.main(["teacher", "--validate", "heldout/requests.json"]) == 1
+    assert capsys.readouterr().err.startswith("error: refusing heldout path")
+
+
+def _fold_setup(tmp_path: Path) -> tuple[Path, Path]:
+    from musdk.eval import folds
+
+    dataset = json.loads(DEV.read_text())
+    folds_path = _write(tmp_path / "folds.json",
+                        {"seed": 0, "assignments": folds.assign_folds(dataset).assignments})
+    return _write(tmp_path / "dev.json", dataset), folds_path
+
+
+def test_calibrate_fits_on_one_fold_only(tmp_path, capsys):
+    dev, folds_path = _fold_setup(tmp_path)
+    assert cli.main(["calibrate", "--file", str(dev), "--backend", "lexical", "--json"]) == 0
+    everything = json.loads(capsys.readouterr().out)
+    assert cli.main(["calibrate", "--file", str(dev), "--backend", "lexical", "--folds", str(folds_path),
+                     "--fold", "tuning", "--json"]) == 0
+    tuning = json.loads(capsys.readouterr().out)
+    assert (tuning["folds"], tuning["fold"]) == (str(folds_path), "tuning")
+    assert 0 < tuning["pairs"] < everything["pairs"]
+
+
+def test_calibrate_fold_needs_a_fold_map_and_refuses_a_heldout_one(tmp_path, capsys):
+    assert cli.main(["calibrate", "--file", str(DEV), "--backend", "lexical", "--fold", "tuning"]) == 2
+    assert "--fold needs --folds" in capsys.readouterr().err
+    assert cli.main(["calibrate", "--file", str(DEV), "--backend", "lexical",
+                     "--folds", "heldout/folds.json"]) == 1
+    assert "refusing heldout path" in capsys.readouterr().err
+
+
+def test_calibrate_prints_why_records_were_skipped(monkeypatch, capsys):
+    from musdk.eval import calibration as cal
+
+    monkeypatch.setattr(cal, "collect_calibration_pairs",
+                        lambda *a, **k: cal.CalibrationPairs([], ["r-1: oracle replay failed: boom"]))
+    assert cli.main(["calibrate", "--file", str(DEV), "--backend", "lexical"]) == 1
+    err = capsys.readouterr().err
+    assert "no calibration pairs collected" in err
+    assert "r-1: oracle replay failed: boom" in err
+
+
+def test_calibrate_exits_1_when_the_wrong_action_budget_is_infeasible(tmp_path, monkeypatch, capsys):
+    from musdk.eval import calibration as cal
+
+    infeasible = cal.ThresholdResult({risk: 0.99 for risk in cal.RISKS}, 0.5, 3, 0.1, {}, False, 0)
+    monkeypatch.setattr(cal, "fit_risk_thresholds", lambda *a, **k: infeasible)
+    out = tmp_path / "cal.json"
+    assert cli.main(["calibrate", "--file", str(DEV), "--backend", "lexical", "--max-wrong-actions", "0",
+                     "--out", str(out)]) == 1
+    assert "infeasible" in capsys.readouterr().err
+    assert json.loads(out.read_text())["feasible"] is False
+    assert cli.main(["calibrate", "--file", str(DEV), "--backend", "lexical"]) == 0
+
+
+@pytest.mark.parametrize("only", ["", ",", " , "])
+def test_pipeline_rejects_an_empty_only_list(tmp_path, only, capsys):
+    assert cli.main(["pipeline", "--recipe", str(_recipe(tmp_path)), "--only", only]) == 2
+    assert "--only needs at least one stage" in capsys.readouterr().err
+    assert not (tmp_path / "run").exists()
+
+
+@pytest.mark.parametrize(("module", "extra"), [("onnxruntime", "model"), ("torch", "onnx"),
+                                               ("gradio", "demo"), ("laya", "laya")])
+def test_import_errors_name_the_extra_to_install(module, extra):
+    error = ModuleNotFoundError(f"No module named '{module}'", name=module)
+    assert f"pip install 'musdk-ai[{extra}]'" in cli._import_error_text(error)
+    assert cli._import_error_text(ImportError("cannot import name x")) == "cannot import name x"
+
+
+def test_eval_missing_dependency_hint_names_the_extra(monkeypatch, capsys):
+    from musdk import eval as eval_module
+
+    monkeypatch.setattr(eval_module, "build_backend", _missing_dependency)
+    assert cli.main(["eval", "--file", str(DEV), "--backend", "laya-onnx", "--model", "m"]) == 1
+    assert "musdk-ai[model]" in capsys.readouterr().err
+
+
+def test_build_onnx_reports_a_missing_python_interpreter(tmp_path, capsys):
+    assert cli.main(["build-onnx", "--family", "laya", "--checkpoint", "ck", "--out", str(tmp_path / "art"),
+                     "--python", str(tmp_path / "no-such-python")]) == 1
+    assert "error: could not run" in capsys.readouterr().err
+
+
+def test_build_onnx_rejects_a_block_size_of_zero(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["build-onnx", "--family", "crivo", "--checkpoint", "ck", "--out", "art", "--block-size", "0",
+                  "--dry-run"])
+    assert exit_info.value.code == 2
+    assert "greater than 0" in capsys.readouterr().err
+
+
+def test_gate_records_the_resolved_mode(tmp_path):
+    champion = _write(tmp_path / "champion.json", _records_report(5))
+    out = tmp_path / "gate.json"
+    cli.main(["gate", "--champion", str(champion), "--candidate", str(champion), "--max-accuracy-drop", "1",
+              "--out", str(out)])
+    assert json.loads(out.read_text())["mode"] == "compression"
+    cli.main(["gate", "--champion", str(champion), "--candidate", str(champion), "--out", str(out)])
+    assert json.loads(out.read_text())["mode"] == "strict"
+
+
+def test_check_prints_why_an_oracle_record_failed(tmp_path, monkeypatch, capsys):
+    from musdk import eval as eval_module
+
+    failed = {"id": "r-7", "task_success": False, "expected_outcome": "done", "outcome": "ask",
+              "reason": "needs a due date", "wrong_actions": 1}
+    ok = {"id": "r-8", "task_success": True, "expected_outcome": "done", "outcome": "done", "reason": "",
+          "wrong_actions": 0}
+    report = {"total": 2, "task_successes": 1, "wrong_actions": 1, "records": [failed, ok]}
+    monkeypatch.setattr(eval_module, "evaluate_dataset", lambda *a, **k: report)
+    assert cli.main(["check", "--file", str(DEV)]) == 1
+    assert "r-7: expected done, got ask (needs a due date), 1 wrong actions" in capsys.readouterr().out
+    assert cli.main(["check", "--file", str(DEV), "--json"]) == 1
+    oracle = json.loads(capsys.readouterr().out)["files"][0]["oracle"]
+    assert list(oracle["failed_reasons"]) == ["r-7"]

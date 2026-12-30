@@ -33,13 +33,27 @@ rejects the call, or the loop repeats). The reasoning layer takes over a `stuck`
 | `musdk.contract` | `schema.py` (App, Tool, Arg, hints), `registry.py` (app registry and plugin loading) |
 | `musdk.runtime` | `agent`, `compiler`, `candidates`, `dates`, `reasoning`, `decision` (the backend contract), `chat`, `session_store`, `web` |
 | `musdk.apps` | The built-in `todo` and `table` connectors |
-| `musdk.backends` | Decision backends (lexical baseline, Laya, Crivo, Bekko and their ONNX variants, others) and the backend registry |
+| `musdk.backends` | Decision backends (the lexical baseline, Laya and Crivo in PyTorch and ONNX, Bekko in ONNX, GLiNER2, others) and the backend registry |
 | `musdk.models` | Model adapters (per family: rows, train and ONNX build commands), artifact layouts and checksums, the manifest and the cache |
 | `musdk.eval` | Evaluation, calibration, the teacher prompt and validation, training-data export, fold maps |
 | `musdk.pipeline` | The recipe runner and its provenance record |
 | `musdk.tools` | The tool modules the CLI and pipeline run: known cases, training mix, rows export, fine-tuning, ONNX builds, promotion gate, model staging |
 | `musdk.cli` | The `musdk` command |
 | `musdk.data`, `musdk.configs`, `musdk.recipes`, `musdk.examples` | Bundled datasets, calibration configs, the smoke recipe, the notes example and known-case samples (`musdk.resources` locates them) |
+
+## Where the app code runs
+
+The agent calls `app.run` to apply a call, and the reasoning layer calls it again on copies of the
+state to try a split, a known-case replay or a search step. So `run` must be pure: no database, API
+or file writes, and a state that `copy.deepcopy` can copy with a JSON-serializable `snapshot`. A real
+app keeps a pure in-memory mirror for `run` and commits the calls the agent returns afterwards. The
+Python embedding guide is [sdk-guide.md](sdk-guide.md) section 11.
+
+Fixed ceilings come from the closed questions: 64 options per question, so at most 63 tools and 63
+items per item kind (one slot is "none of these"), and Laya reads 512 tokens, which cuts the call
+history and then the option text of a large state. Arguments are `text`, `date` or an item kind.
+The agent changes state. A read-only question is answered by the app's own `query_hook` before the
+agent runs.
 
 ## Extension points
 
@@ -66,6 +80,9 @@ hashes and measured metrics of every stage. See [fine-tuning-guide.md](fine-tuni
 ## Design rules
 
 - The contract is the source of truth: change data to match it, or change it on purpose.
-- State is immutable. `run` returns a new state and raises `AppError` for a rejected call.
+- State is immutable. `run` returns a new state and raises `AppError` for a rejected call, and it is
+  pure: it has no side effects, because the reasoning layer runs it speculatively.
 - Weights and generated data stay out of version control.
-- A sealed test set stays sealed: paths containing `heldout` are refused by every tuning tool.
+- A sealed test set stays sealed: the CLI commands refuse a path with a `heldout` segment. Tools you
+  run directly with `python -m musdk.tools.NAME` do not all check, so keep the folder out of their
+  arguments.

@@ -24,7 +24,9 @@ when its module is named in `MUSDK_APPS`:
     musdk check --app notes --file "$EXAMPLES/notes_app/data/requests.json" --lexical
     musdk serve --app notes --lexical
 
-Copy `notes_app/app.py` as the starting point for your own app and put it on `PYTHONPATH`.
+Copy `notes_app/app.py` as the starting point for your own app and put it on `PYTHONPATH`. Its
+`run` is pure: an app on a real database keeps it that way and commits the returned calls itself.
+`docs/sdk-guide.md` section 11 embeds this notes app in a Python program on top of SQLite.
 
 ## Recipes
 
@@ -37,13 +39,19 @@ Each run writes `runs/<name>/provenance.json` in the current directory.
 ## Known cases
 
 `known_cases/todo.json` and `known_cases/table.json` show the known-case file format. They are
-built from the dev sets, so never score the dev sets with them. See `known_cases/README.md`.
+built from the dev sets, so never score the dev sets with them. Build your own from training
+batches (`musdk known-cases --file data/train/...`), not from the dev or stress set you score. See
+`known_cases/README.md`.
 
 ## Model demos (Laya and Crivo ONNX)
 
-Model weights are not in the wheel. Install the `model` extra, then fetch an artifact. Once the
-release assets are published this downloads from GitHub Releases. Before that, or offline, pass the
-archive you were given with `--from`:
+Both models below are example fine-tunes for the to-do (`todo`) app, with calibrations fitted on its
+dev set. They are not general-purpose models: on another app they pick wrong actions. Use them with
+`--app todo` to see the runtime, and build your own from a base model for any other app
+(`docs/fine-tuning-guide.md`).
+
+Model weights are not in the wheel. Install the `model` extra, then fetch an artifact. It downloads
+from the GitHub Release; offline, pass the archive you were given with `--from`:
 
     pip install "musdk-ai[model,demo]"
     musdk models list
@@ -58,5 +66,5 @@ archive you were given with `--from`:
       --calibration "$(musdk resources configs)/laya-v2.json"
 
 For Crivo, use `crivo-68m-v2-onnx-int8`, `--backend crivo-onnx` and `crivo-68m-v2.json`. Crivo weights
-are CC-BY-NC-4.0 (non-commercial). The calibration configs belong to the models they were fitted
+are CC-BY-NC-4.0 (non-commercial, attribution to `tardellirs`, see `docs/models.md`). The calibration configs belong to the models they were fitted
 on. See `docs/models.md` in the repository for the manifest and licenses.
