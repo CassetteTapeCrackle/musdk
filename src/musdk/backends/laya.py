@@ -1,6 +1,6 @@
 """Laya decision backend: the 421M English ModernBERT decision model from convaiinnovations/laya.
 
-Inference uses laya 0.7.0 on the classic encoder path (vegaml=False). Laya rounds choice
+Inference uses laya 0.7.x on the classic encoder path (vegaml=False). Laya rounds choice
 probabilities to four decimals, so the adapter renormalises them to sum to one.
 """
 

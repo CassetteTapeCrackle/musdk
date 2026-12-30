@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -162,3 +163,53 @@ def test_run_calls_finetune_wrapper_twice_with_stage2_continuing_from_stage1(tmp
         first[first.index("--encoder-lr") + 1]
     )
     assert f"final checkpoint: {out / 'stage2'}" in capsys.readouterr().out
+
+
+def test_heldout_rejection_is_case_insensitive_and_covers_every_stage_path(tmp_path):
+    paths = {"--stage-data": tmp_path / "a.jsonl", "--stage2-data": tmp_path / "b.jsonl",
+             "--base": tmp_path / "base", "--out": tmp_path / "out"}
+    for flag, bad in (("--stage-data", "HeldOut/a.jsonl"), ("--stage2-data", "x/Heldout-v2/b.jsonl"),
+                      ("--base", "HELDOUT/base"), ("--out", "runs/heldout/out")):
+        chosen = {**paths, flag: tmp_path / bad}
+        argv = [part for pair in chosen.items() for part in (pair[0], str(pair[1]))]
+        with pytest.raises(SystemExit):
+            stages.parse_args(argv)
+
+
+def test_stage_command_keeps_full_learning_rate_precision(tmp_path):
+    args = stages.parse_args([
+        "--stage-data", str(tmp_path / "a.jsonl"), "--stage2-data", str(tmp_path / "b.jsonl"),
+        "--out", str(tmp_path / "out"), "--lr1", "2.123456789e-5", "--lr2", "1.234567891e-6",
+    ])
+    settings = stages.CommonSettings("cpu", 2, 8, 2, "rlcd", 0, 100, None, None)
+    first, second = stages.build_plan(args, 1, 1)
+    command = stages.stage_command(first, settings)
+    assert float(command[command.index("--encoder-lr") + 1]) == 2.123456789e-5
+    assert float(command[command.index("--head-lr") + 1]) == first.head_lr
+    command = stages.stage_command(second, settings)
+    assert float(command[command.index("--encoder-lr") + 1]) == 1.234567891e-6
+
+
+def test_finetune_laya_rejects_heldout_data_eval_and_out(tmp_path):
+    from musdk.tools import finetune_laya
+
+    ok = ["--data", str(tmp_path / "t.jsonl"), "--base", str(tmp_path / "base"),
+          "--out", str(tmp_path / "out")]
+    for flag, bad in (("--data", "heldout/t.jsonl"), ("--out", "Heldout/out")):
+        argv = list(ok)
+        argv[argv.index(flag) + 1] = str(tmp_path / bad)
+        with pytest.raises(SystemExit):
+            finetune_laya.main(argv)
+    with pytest.raises(SystemExit):
+        finetune_laya.main([*ok, "--eval-data", str(tmp_path / "HELDOUT" / "e.jsonl")])
+
+
+def test_finetune_laya_missing_torch_prints_install_hint(tmp_path, monkeypatch, capsys):
+    from musdk.tools import finetune_laya
+
+    monkeypatch.setitem(sys.modules, "torch", None)
+    code = finetune_laya.main(["--data", str(tmp_path / "t.jsonl"), "--base", str(tmp_path / "b"),
+                               "--out", str(tmp_path / "out")])
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "torch is not installed" in err and "musdk-ai[train]" in err

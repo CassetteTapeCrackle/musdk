@@ -23,7 +23,8 @@ def test_built_in_adapters_are_registered():
 
 def test_artifact_layouts_come_from_the_adapters_and_keep_their_keys():
     assert artifacts.ARTIFACT_LAYOUTS["laya-onnx"] == (
-        "model.onnx", "model.onnx.data", "rl_agent_config.json", "tokenizer/tokenizer.json")
+        "model.onnx", "model.onnx.data", "rl_agent_config.json", "tokenizer/tokenizer.json",
+        "tokenizer/tokenizer_config.json")
     assert artifacts.ARTIFACT_LAYOUTS["crivo-onnx"][2] == "config.json"
     assert "bekko" in artifacts.ARTIFACT_LAYOUTS
 
@@ -40,6 +41,37 @@ def test_laya_commands():
     assert laya.build_onnx_command(Path("ck"), Path("art"), {"keep_work": True}, "py") == [
         "py", "-m", "musdk.tools.build_laya_onnx", "--checkpoint", "ck", "--out", "art", "--keep-work"]
     assert "--keep-work" not in laya.build_onnx_command(Path("ck"), Path("art"), {}, "py")
+
+
+def test_laya_layout_matches_the_shipped_manifest_entry():
+    from musdk.models import manifest
+
+    entry = manifest.load_manifest()["laya-v2-pruned2-onnx-int8"]
+    assert set(artifacts.ARTIFACT_LAYOUTS["laya-onnx"]) == set(entry.files)
+
+
+def test_laya_train_forwards_the_optional_recipe_keys():
+    laya = adapters.get_model_adapter("laya")
+    train = {"data": "rows", "base": "base", "out": "ck", "epochs": 5, "micro_batch": 4, "grad_accum": 2,
+             "eval_batch": 8, "encoder_lr": 1e-5, "head_lr": 2e-4, "loss": "soft-ce", "eval_data": "val",
+             "seed": 7, "max_len": 256, "head_max_len": 64, "device": "cpu"}
+    command = laya.train_command(train, "py")
+    assert command[:8] == ["py", "-m", "musdk.tools.finetune_laya", "--data", "rows", "--base", "base", "--out"]
+    flags = dict(zip(command[9::2], command[10::2], strict=True))
+    assert flags == {"--eval-data": "val", "--device": "cpu", "--epochs": "5", "--micro-batch": "4",
+                     "--grad-accum": "2", "--eval-batch": "8", "--encoder-lr": "1e-05", "--head-lr": "0.0002",
+                     "--loss": "soft-ce", "--seed": "7", "--max-len": "256", "--head-max-len": "64"}
+
+
+def test_laya_train_with_stage2_data_runs_the_two_stage_tool():
+    laya = adapters.get_model_adapter("laya")
+    train = {"data": "s1", "stage2_data": "s2", "base": "base", "out": "ck", "epochs1": 2, "lr2": 1e-5,
+             "micro_batch": 4, "seed": 3}
+    assert laya.train_command(train, "py") == [
+        "py", "-m", "musdk.tools.finetune_laya_stages", "--stage-data", "s1", "--stage2-data", "s2",
+        "--base", "base", "--out", "ck", "--epochs1", "2", "--lr2", "1e-05", "--micro-batch", "4", "--seed", "3"]
+    with pytest.raises(ValueError, match=r"train\.epochs"):
+        laya.train_command({**train, "epochs": 3}, "py")
 
 
 def test_laya_train_names_the_missing_key():
@@ -59,9 +91,24 @@ def test_crivo_commands():
     assert crivo.train_command({"command": ["train", "--x"]}, "py") == ["train", "--x"]
 
 
-def test_crivo_train_without_a_command_raises():
+def test_crivo_train_without_a_command_uses_the_bundled_trainer():
+    crivo = adapters.get_model_adapter("crivo")
+    train = {"data": "rows", "base": "base", "out": "ck"}
+    assert crivo.train_command(train, "py") == [
+        "py", "-m", "musdk.tools.finetune_crivo", "--data", "rows", "--base", "base", "--out", "ck"]
+    full = {**train, "eval_data": "val", "device": "cpu", "epochs": 4, "batch_size": 16, "lr": 3e-5, "seed": 1}
+    assert crivo.train_command(full, "py")[9:] == [
+        "--eval-data", "val", "--device", "cpu", "--epochs", "4", "--batch-size", "16", "--lr", "3e-05",
+        "--seed", "1"]
+    assert crivo.train_command({**train, "command": ["mine"]}, "py") == ["mine"]
+
+
+def test_crivo_train_names_the_missing_key_and_rejects_a_bad_command():
+    crivo = adapters.get_model_adapter("crivo")
+    with pytest.raises(ValueError, match=r"train\.data"):
+        crivo.train_command({}, "py")
     with pytest.raises(ValueError, match=r"train\.command"):
-        adapters.get_model_adapter("crivo").train_command({}, "py")
+        crivo.train_command({"command": "train"}, "py")
 
 
 def test_duplicate_adapter_name_raises():
@@ -104,3 +151,24 @@ def test_a_plugin_that_fails_to_import_stops_the_cli_loudly(tmp_path):
     result = _musdk(tmp_path, "apps", env_models="no_such_model_plugin")
     assert result.returncode != 0
     assert "no_such_model_plugin" in result.stderr
+
+
+def test_a_plugin_that_fails_to_import_is_named_in_a_runtime_error(tmp_path):
+    result = _musdk(tmp_path, "apps", env_models="no_such_model_plugin")
+    assert "RuntimeError" in result.stderr
+    assert "MUSDK_MODELS" in result.stderr and "'no_such_model_plugin'" in result.stderr
+
+
+def test_a_failing_entry_point_plugin_names_the_entry_point(monkeypatch):
+    import importlib.metadata
+
+    class Broken:
+        name = "broken-plugin"
+        value = "broken_pkg.models:register"
+
+        def load(self):
+            raise ImportError("boom")
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", lambda group: [Broken()])
+    with pytest.raises(RuntimeError, match=r"'broken-plugin'.*'broken_pkg\.models:register'.*boom"):
+        adapters._load_plugins()
