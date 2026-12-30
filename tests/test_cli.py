@@ -15,6 +15,7 @@ from musdk.backends.lexical import LexicalBackend
 from musdk.models import artifacts
 from musdk.resources import RESOURCE_DIRS
 from musdk.runtime.agent import Agent
+from musdk.runtime.reasoning import ReasoningAgent
 from musdk.tools import build_known_cases
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -176,11 +177,17 @@ def test_serve_builds_the_agent_from_web_flags(monkeypatch):
             agent=agent, session=session, launch_kwargs=launch_kwargs),
     )
     assert cli.main(["serve", "--app", "table", "--lexical"]) == 0
+    reasoning = launched["agent"]
+    assert isinstance(reasoning, ReasoningAgent)
+    assert isinstance(reasoning.agent.backend, LexicalBackend)
+    assert reasoning.app.name == "table"
+    assert launched["launch_kwargs"] == {"server_name": "127.0.0.1"}
+
+    assert cli.main(["serve", "table", "--lexical", "--no-reasoning"]) == 0
     agent = launched["agent"]
     assert isinstance(agent, Agent)
     assert isinstance(agent.backend, LexicalBackend)
     assert agent.app.name == "table"
-    assert launched["launch_kwargs"] == {"server_name": "127.0.0.1"}
 
 
 def test_serve_forwards_host_and_port_to_gradio_launch(monkeypatch):

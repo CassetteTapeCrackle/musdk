@@ -1,15 +1,19 @@
 """Chat demo of a registered app, on this machine only: python -m musdk.runtime.web [--lexical]
 
-Optional --host (default 127.0.0.1) and --port choose where the demo listens. Optional --backend NAME and --model PATH choose any backend from backends.registry. Without them the
-demo uses bekko-v0-17m from the musdk model cache when its manifest exists, otherwise the lexical fallback. Optional
---calibration FILE, --reasoning, --known-cases PATH, --search, --search-depth, --search-width and
---fuzzy-known-cases enable calibration and the reasoning layer. Optional --session-file PATH keeps
-chat state across restarts.
+An optional positional APP (or --app) picks the app (default todo). Optional --host (default 127.0.0.1) and --port
+choose where the demo listens. --model takes a manifest model name or alias (laya, laya-v2) or a path; --backend NAME
+chooses any backend from backends.registry. Without them the demo uses the first installed manifest model that fits the
+app (when onnxruntime is installed), then bekko-v0-17m from the musdk model cache when its manifest exists, otherwise the
+lexical fallback. A manifest model brings its fitted calibration unless --no-calibration is given. The reasoning layer is
+on by default (--no-reasoning turns it off). Optional --calibration FILE, --known-cases PATH, --search,
+--search-depth, --search-width and --fuzzy-known-cases tune calibration and reasoning; bundled names such as laya-v2 and
+todo work in place of paths. Optional --session-file PATH keeps chat state across restarts.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import sys
 from dataclasses import dataclass
@@ -22,7 +26,8 @@ from musdk.backends.registry import build_backend
 from musdk.contract import registry
 from musdk.contract.registry import AppSpec, get_app
 from musdk.eval.calibration import CalibratedBackend, Calibration, load_calibration_file
-from musdk.resources import models_cache_dir
+from musdk.models import manifest
+from musdk.resources import RESOURCE_DIRS, models_cache_dir, resolve_calibration, resolve_known_cases
 from musdk.runtime import chat
 from musdk.runtime.agent import Agent, Settings
 from musdk.runtime.decision import Backend
@@ -47,19 +52,37 @@ class WebOptions:
     session_file: Path | None = None
     host: str = "127.0.0.1"
     port: int | None = None
+    warnings: tuple[str, ...] = ()
+    model_alias: str | None = None
 
 
-def choose_web_options(argv: list[str], model_dir: Path = MODEL_DIR) -> WebOptions:
-    """Parse all web CLI args; pure so tests need no gradio."""
+def _onnxruntime_available() -> bool:
+    return importlib.util.find_spec("onnxruntime") is not None
+
+
+def choose_web_options(argv: list[str], model_dir: Path = MODEL_DIR, *,
+                       models_dir: Path | None = None) -> WebOptions:
+    """Parse all web CLI args; pure so tests need no gradio.
+
+    models_dir is the cache scanned for an installed manifest model when no model flag is given. It
+    defaults to the user cache only when model_dir is the default, so a custom model_dir stays isolated.
+    """
     parser = argparse.ArgumentParser(prog="musdk serve", description="Chat demo for an app.")
-    parser.add_argument("--app", choices=registry.APP_NAMES, default="todo",
+    parser.add_argument("app_pos", nargs="?", choices=registry.APP_NAMES, metavar="APP",
+                        help="app to demo (default: todo)")
+    parser.add_argument("--app", choices=registry.APP_NAMES, default=None,
                         help="app to demo (default: todo)")
     parser.add_argument("--lexical", action="store_true", help="shortcut for --backend lexical")
     parser.add_argument("--backend", help="backend registry name")
-    parser.add_argument("--model", help="model path or id passed to the backend")
-    parser.add_argument("--calibration", type=Path, help="calibration report or temperatures JSON")
-    parser.add_argument("--reasoning", action="store_true", help="run the reasoning layer")
-    parser.add_argument("--known-cases", type=Path, help="known case JSON path for --reasoning")
+    parser.add_argument("--model", help="manifest model name or alias (laya, laya-v2), or a path or id for --backend")
+    parser.add_argument("--calibration", type=Path,
+                        help="calibration report or temperatures JSON, or a bundled name such as laya-v2")
+    parser.add_argument("--no-calibration", action="store_true",
+                        help="skip the calibration a manifest model brings")
+    parser.add_argument("--reasoning", action=argparse.BooleanOptionalAction, default=True,
+                        help="run the reasoning layer (default: on)")
+    parser.add_argument("--known-cases", type=Path,
+                        help="known case JSON path or bundled name such as todo, for the reasoning layer")
     parser.add_argument("--search", action="store_true",
                         help="enable plan search in the reasoning layer (implies --reasoning)")
     parser.add_argument("--search-depth", type=int, default=1,
@@ -74,29 +97,89 @@ def choose_web_options(argv: list[str], model_dir: Path = MODEL_DIR) -> WebOptio
                         help="interface to listen on (default: 127.0.0.1, this machine only)")
     parser.add_argument("--port", type=int, help="port to listen on (default: the first free port from 7860)")
     args = parser.parse_args(argv)
+    if args.app_pos and args.app and args.app_pos != args.app:
+        parser.error(f"app {args.app_pos!r} conflicts with --app {args.app}")
+    app = args.app_pos or args.app or "todo"
     if args.port is not None and not 0 < args.port < 65536:
         parser.error(f"--port must be between 1 and 65535, got {args.port}")
-    if args.known_cases is not None:
+    calibration = resolve_calibration(args.calibration) if args.calibration is not None else None
+    known_cases = resolve_known_cases(args.known_cases) if args.known_cases is not None else None
+    if known_cases is not None:
         if not (args.reasoning or args.search):
             parser.error("--known-cases only works with --reasoning or --search")
-        if not args.known_cases.is_file():
-            parser.error(f"--known-cases file not found: {args.known_cases}")
+        if not known_cases.is_file():
+            parser.error(f"--known-cases file not found: {known_cases}")
     if args.lexical and args.backend:
         parser.error("--lexical cannot be combined with --backend")
+    if args.no_calibration:
+        calibration = None
+    warnings: tuple[str, ...] = ()
+    alias = None
+    bekko_default = (model_dir / "manifest.json").exists()
     if args.lexical:
         name, model_path = "lexical", None
-    elif args.backend:
-        name, model_path = args.backend, args.model
-    elif (model_dir / "manifest.json").exists():
-        name, model_path = "bekko", args.model or str(model_dir)
     elif args.model:
-        parser.error("--model needs --backend when the default bekko model is absent")
+        try:
+            resolved = manifest.resolve_model_spec(
+                args.model, args.backend, app, calibration=calibration, no_calibration=args.no_calibration)
+        except manifest.ModelFetchError as error:
+            parser.error(str(error))
+        except ValueError as error:
+            if args.backend is not None:
+                parser.error(str(error))
+            if not bekko_default:
+                parser.error("--model needs --backend when the default bekko model is absent")
+            name, model_path = "bekko", args.model
+        else:
+            assert resolved is not None
+            name, model_path, calibration, warnings = (
+                resolved.backend, resolved.model_path, resolved.calibration, resolved.warnings)
+            alias = manifest.short_alias(resolved.entry) if resolved.entry else None
+    elif args.backend:
+        name, model_path = args.backend, None
     else:
-        name, model_path = "lexical", None
-    return WebOptions(name, model_path, args.calibration, args.reasoning, args.known_cases,
-                      args.search, args.fuzzy_known_cases, args.app,
+        cache = models_dir if models_dir is not None else (models_cache_dir() if model_dir == MODEL_DIR else None)
+        entry = (manifest.default_installed_model(app, cache_dir=cache)
+                 if cache is not None and _onnxruntime_available() else None)
+        if entry is not None:
+            name, model_path, alias = entry.backend, str(manifest.model_dir(entry.name, cache)), manifest.short_alias(entry)
+            if calibration is None and entry.calibration and not args.no_calibration:
+                calibration = RESOURCE_DIRS["configs"] / entry.calibration
+        elif bekko_default:
+            name, model_path = "bekko", str(model_dir)
+        else:
+            name, model_path = "lexical", None
+    return WebOptions(name, model_path, calibration, args.reasoning, known_cases,
+                      args.search, args.fuzzy_known_cases, app,
                       args.search_depth, args.search_width, args.session_file,
-                      args.host, args.port)
+                      args.host, args.port, warnings, alias)
+
+
+def _fetch_alias(app: str) -> str:
+    entries = list(manifest.load_manifest().values())
+    entry = next((e for e in entries if e.app == app), None) or next((e for e in entries if e.app is None), None)
+    return manifest.short_alias(entry) if entry else "<model>"
+
+
+def format_startup_summary(options: WebOptions) -> str:
+    """The lines `musdk serve` prints before it launches: the active app, model, calibration and reasoning."""
+    model = f"{options.model_alias} ({options.backend_name})" if options.model_alias else options.backend_name
+    if options.search:
+        reasoning = f"on, plan search (depth {options.search_depth}, width {options.search_width})"
+    else:
+        reasoning = "on" if options.reasoning else "off"
+    lines = [
+        f"app: {options.app}",
+        f"model: {model}",
+        f"calibration: {options.calibration.name if options.calibration else 'none'}",
+        f"reasoning: {reasoning}",
+    ]
+    if options.known_cases:
+        lines.append(f"known cases: {options.known_cases.name}")
+    if options.backend_name == "lexical":
+        lines.append(f"tip: the lexical fallback is a keyword baseline; run `musdk models fetch {_fetch_alias(options.app)}` "
+                     "for a trained model")
+    return "\n".join(lines)
 
 
 def choose_backend_request(argv: list[str], model_dir: Path = MODEL_DIR) -> tuple[str, str | None]:
@@ -252,6 +335,9 @@ def build(agent: Agent | ReasoningAgent, session_file: Path | None = None,
 
 if __name__ == "__main__":
     options = choose_web_options(sys.argv[1:])
+    for warning in options.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    print(format_startup_summary(options))
     agent = prepare_agent(options)
     import gradio as gr
 
