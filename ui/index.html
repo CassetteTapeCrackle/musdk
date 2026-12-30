@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MuSDK demo</title>
+  <link rel="stylesheet" href="./src/musdkWidget.css">
+  <link rel="stylesheet" href="./demo.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="tb-left">
+      <span class="tb-mark" aria-hidden="true">μ</span>
+      <h1 class="tb-title" id="app-title">MuSDK</h1>
+      <span class="tb-count" id="item-count"></span>
+      <button type="button" class="tb-btn" id="reset-btn">Reset</button>
+    </div>
+    <div class="tb-center">
+      <div class="seg" id="model-switcher" role="group" aria-label="Model"></div>
+      <span class="tb-spinner" id="model-spinner" hidden aria-label="Loading model"></span>
+    </div>
+    <div class="tb-right">
+      <div class="seg seg-small" id="glass-toggle" role="group" aria-label="Glass">
+        <button type="button" data-glass="clear">Clear</button>
+        <button type="button" data-glass="white">White</button>
+      </div>
+      <button type="button" class="tb-btn tb-stats" id="stats-btn" aria-controls="stats-panel" aria-expanded="false">
+        Stats <span class="tb-rss" id="stats-rss">· -- MiB</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" role="status" hidden>
+    <span class="banner-text" id="banner-text"></span>
+    <code class="banner-code" id="banner-code"></code>
+    <button type="button" class="tb-btn" id="banner-copy">Copy</button>
+    <button type="button" class="banner-close" id="banner-close" aria-label="Dismiss">×</button>
+  </div>
+
+  <div class="layout">
+    <main class="workspace" id="workspace">
+      <div class="view" id="view"></div>
+    </main>
+
+    <aside class="stats-panel" id="stats-panel" aria-label="Live telemetry" aria-hidden="true">
+      <div class="sp-inner">
+        <section class="sp-section">
+          <h2 class="sp-h">Memory</h2>
+          <div class="sp-metrics">
+            <div class="sp-metric">
+              <span class="sp-label"><span class="live-dot" aria-hidden="true"></span>Current RSS</span>
+              <span class="sp-value" id="m-rss">--</span>
+            </div>
+            <div class="sp-metric">
+              <span class="sp-label">Peak RSS</span>
+              <span class="sp-value" id="m-peak">--</span>
+            </div>
+          </div>
+          <canvas class="sp-chart" id="rss-chart" aria-label="RSS over time"></canvas>
+          <div class="sp-legend">
+            <span><i class="lg-line"></i>RSS</span>
+            <span><i class="lg-dash"></i>Peak</span>
+            <span><i class="lg-tick lg-load"></i>Model load</span>
+            <span><i class="lg-tick lg-req"></i>Request</span>
+          </div>
+        </section>
+
+        <section class="sp-section">
+          <h2 class="sp-h">Model</h2>
+          <dl class="sp-grid">
+            <dt>Active</dt><dd id="m-model">--</dd>
+            <dt>Backend</dt><dd id="m-backend">--</dd>
+            <dt>Disk</dt><dd id="m-disk">--</dd>
+            <dt>Load time</dt><dd id="m-load">--</dd>
+          </dl>
+        </section>
+
+        <section class="sp-section">
+          <h2 class="sp-h">Last request</h2>
+          <dl class="sp-grid">
+            <dt>Latency</dt><dd id="m-latency">--</dd>
+            <dt>Per question</dt><dd id="m-perq">--</dd>
+            <dt>Steps</dt><dd id="m-steps">--</dd>
+            <dt>Questions</dt><dd id="m-questions">--</dd>
+            <dt>Outcome</dt><dd id="m-outcome">--</dd>
+          </dl>
+          <h3 class="sp-sub">Recent latency</h3>
+          <canvas class="sp-bars" id="latency-chart" aria-label="Recent request latency"></canvas>
+        </section>
+
+        <section class="sp-section">
+          <h2 class="sp-h">Decision trace</h2>
+          <ol class="trace" id="trace"><li class="trace-empty">No requests yet</li></ol>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script type="module" src="./demo.js"></script>
+</body>
+</html>
