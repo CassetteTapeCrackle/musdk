@@ -64,6 +64,7 @@ def test_discover_models_lists_the_three_models_and_lexical_is_always_available(
     models = {model.key: model for model in ui_app.discover_models()}
     assert list(models) == ["crivo", "laya", "lexical"]
     assert models["crivo"].manifest_name == "crivo-68m-v2-onnx-int8"
+    assert models["laya"].manifest_name == "laya-v2-pruned2-onnx-int8"
     assert models["laya"].backend == "laya-onnx"
     assert models["crivo"].disk_mib > 0
     lexical = models["lexical"]
@@ -85,6 +86,26 @@ def test_discover_models_picks_base_starters_for_table_and_v2_for_todo(monkeypat
     assert table["crivo"].calibration is None and table["laya"].calibration is None
     assert table["crivo"].hint == "musdk models fetch crivo-base" and table["laya"].hint == "musdk models fetch laya-base"
     assert table["crivo"].label == "Crivo 68M Base" and table["laya"].label == "Laya Base"
+
+
+def test_discover_models_skips_unpublished_app_entry_and_uses_published_base(monkeypatch):
+    from dataclasses import replace
+
+    entries = ui_app.manifest.load_manifest()
+    draft_table = replace(entries["crivo-68m-v2-onnx-int8"], name="crivo-68m-table-draft",
+                          app="table", status="unreleased")
+    monkeypatch.setattr(ui_app.manifest, "load_manifest",
+                        lambda: {"crivo-68m-table-draft": draft_table, **entries})
+    models = {model.key: model for model in ui_app.discover_models("table")}
+    assert models["crivo"].manifest_name == "crivo-68m-base-onnx-int8"
+
+
+def test_discover_models_handles_empty_manifest_and_defaults_to_lexical(monkeypatch):
+    monkeypatch.setattr(ui_app.manifest, "load_manifest", dict)
+    models = ui_app.discover_models("table")
+    assert [model.key for model in models] == ["lexical"]
+    controller = ui_app.DesktopController("table", today=TODAY)
+    assert controller._model_key == "lexical"
 
 
 def test_desktop_controller_uses_app_specific_models_for_table():
