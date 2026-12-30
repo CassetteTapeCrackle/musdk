@@ -288,10 +288,19 @@ def test_pending_includes_risk_and_preserves_zero_target_id():
     controller._session = ui_app.chat.Session(
         controller._session.state,
         pending=Call("delete_task", {"task": 0}, 0.5),
+        planned_calls=(Call("add_task", {"title": "a"}, 0.7), Call("delete_task", {"task": 0}, 0.5)),
     )
     pending = controller._pending()
     assert pending is not None
-    assert pending["risk"] == "delete" and pending["targetId"] == 0
+    assert pending["risk"] == "delete" and pending["targetId"] == 0 and pending["plannedCallsCount"] == 2
+
+
+def test_todo_calibration_is_not_applied_to_table_app():
+    todo_ctrl = _controller("todo")
+    table_ctrl = _controller("table")
+    crivo_cal = Path(todo_ctrl._models["crivo"].calibration)
+    assert todo_ctrl._calibration_matches_app(crivo_cal) is True
+    assert table_ctrl._calibration_matches_app(crivo_cal) is False
 
 
 def test_set_options_reasoning_wraps_the_agent_without_reloading_the_model(monkeypatch):

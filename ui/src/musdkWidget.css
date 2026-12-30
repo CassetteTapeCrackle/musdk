@@ -254,6 +254,7 @@
 .mw-msg {
   max-width: 88%;
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 .mw-msg-user {

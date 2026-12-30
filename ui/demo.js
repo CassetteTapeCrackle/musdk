@@ -315,7 +315,10 @@ function renderWidget() {
     }))
   );
   const pending = ui.payload.pending;
-  const action = pending?.tool ? `Confirm ${pending.tool.replaceAll("_", " ")}?` : "Confirm this action?";
+  const count = pending?.plannedCallsCount || 0;
+  const action = count > 1
+    ? `Confirm ${count} actions?`
+    : (pending?.tool ? `Confirm ${pending.tool.replaceAll("_", " ")}?` : "Confirm this action?");
   widget.setPending(pending ? { ...pending, summary: action } : null);
   widget.setModelLabel(activeModelLabel());
 }
@@ -331,7 +334,8 @@ function render(payload) {
   ui.payload = payload;
   if (payload.request) {
     const r = payload.request;
-    const meta = `${activeModelLabel()} · ${duration(r.latencyMs)} · ${r.questionCount} questions`;
+    const qLabel = r.questionCount === 1 ? "question" : "questions";
+    const meta = `${activeModelLabel()} · ${duration(r.latencyMs)} · ${r.questionCount} ${qLabel}`;
     ui.metaByIndex.set((payload.history || []).length - 1, meta);
   }
   if ((payload.history || []).length === 0) ui.metaByIndex.clear();

@@ -269,6 +269,18 @@ class DesktopController:
             return f"{model.label} is not available on this machine; run: {model.hint}"
         return ""
 
+    def _calibration_matches_app(self, calibration_path: Path) -> bool:
+        """Apply a bundled calibration config only to the app it was fitted for."""
+        try:
+            raw = json.loads(calibration_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        app_name = raw.get("app")
+        if isinstance(app_name, str):
+            return app_name == self._app_spec.name
+        # Bundled v2 configs have no explicit "app" key and were fitted on the to-do dev set.
+        return self._app_spec.name == "todo"
+
     def _build_agent(self, model_key: str) -> tuple[Agent, float]:
         """Build the agent for model_key into a local first; return (agent, load_ms)."""
         model = self._models[model_key]
@@ -276,11 +288,13 @@ class DesktopController:
         path = str(manifest.model_dir(model.manifest_name)) if model.manifest_name else None
         backend: Backend = build_backend(model.backend, path)
         settings = None
-        if model.calibration and Path(model.calibration).is_file():
-            temperatures, thresholds = load_calibration_file(model.calibration)
-            backend = CalibratedBackend(backend, Calibration(temperatures))
-            if thresholds is not None:
-                settings = Settings(act_at={**Settings().act_at, **thresholds})
+        if model.calibration:
+            cal_path = Path(model.calibration)
+            if cal_path.is_file() and self._calibration_matches_app(cal_path):
+                temperatures, thresholds = load_calibration_file(cal_path)
+                backend = CalibratedBackend(backend, Calibration(temperatures))
+                if thresholds is not None:
+                    settings = Settings(act_at={**Settings().act_at, **thresholds})
         agent = Agent(self._app_spec.app, backend, settings)
         elapsed = (time.perf_counter() - t0) * 1000.0
         return agent, elapsed
@@ -297,7 +311,7 @@ class DesktopController:
             if self._known_case_store is None:
                 self._known_case_store = KnownCaseStore(self._known_cases_path, fuzzy=True)
             store = self._known_case_store
-        return ReasoningAgent(agent, app=self._app_spec.app, known_cases=store, split=True, search=True)
+        return ReasoningAgent(agent, app=self._app_spec.app, known_cases=store, split=True, search=False)
 
     def _options(self) -> dict:
         return {"reasoning": self._reasoning, "knownCases": self._known_cases,
@@ -366,11 +380,19 @@ class DesktopController:
         if pending is None:
             return None
         args = {name: value.isoformat() if isinstance(value, date) else value for name, value in pending.args.items()}
-        tool = next((t for t in self._app_spec.app.tools if t.name == pending.tool), None)
+        tools_by_name = {t.name: t for t in self._app_spec.app.tools}
+        planned = self._session.planned_calls
+        if planned:
+            risk = "delete" if any(
+                tools_by_name.get(call.tool) and tools_by_name[call.tool].risk == "delete"
+                for call in planned
+            ) else (tools_by_name[pending.tool].risk if pending.tool in tools_by_name else "edit")
+        else:
+            risk = tools_by_name[pending.tool].risk if pending.tool in tools_by_name else "edit"
         target_id = pending.args["task"] if "task" in pending.args else pending.args.get("row")
         return {"canConfirm": self._session.can_confirm, "tool": pending.tool,
-                "risk": tool.risk if tool is not None else "edit", "args": args,
-                "missing": list(self._session.missing), "targetId": target_id}
+                "risk": risk, "args": args, "missing": list(self._session.missing),
+                "targetId": target_id, "plannedCallsCount": len(planned)}
 
     def _telemetry(self) -> dict:
         with self._telemetry_lock:
@@ -522,7 +544,7 @@ def start_ui_server(ui_dir: Path, controller: DesktopController, port: int = 0,
 
 
 def launch_desktop(app_name: str = "todo", model_key: str | None = None, glass: str = "clear",
-                   reasoning: bool = False, session_file: Path | None = None, browser: bool = False,
+                   reasoning: bool = True, session_file: Path | None = None, browser: bool = False,
                    port: int = 0, known_cases: bool = False, known_cases_file: Path | None = None) -> None:
     controller = DesktopController(app_name, model_key, glass, reasoning, session_file,
                                    known_cases=known_cases, known_cases_file=known_cases_file)
@@ -554,7 +576,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--app", choices=("todo", "table"), default="todo")
     parser.add_argument("--model", choices=MODEL_ORDER, help="default: the first available of crivo, laya, lexical")
     parser.add_argument("--glass", choices=GLASS_MODES, default="clear")
-    parser.add_argument("--reasoning", action="store_true", help="run the reasoning layer")
+    parser.add_argument("--reasoning", action=argparse.BooleanOptionalAction, default=True,
+                        help="run the reasoning layer (default: on; pass --no-reasoning to disable)")
     parser.add_argument("--known-cases", action="store_true",
                         help="replay the bundled known-case store (implies --reasoning)")
     parser.add_argument("--known-cases-file", type=Path, metavar="PATH",
