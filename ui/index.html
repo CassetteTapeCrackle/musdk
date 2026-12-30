@@ -18,6 +18,12 @@
     <div class="tb-center">
       <div class="seg" id="model-switcher" role="group" aria-label="Model"></div>
       <span class="tb-spinner" id="model-spinner" hidden aria-label="Loading model"></span>
+      <div class="seg seg-small" id="option-toggles" role="group" aria-label="Reasoning options">
+        <button type="button" id="reasoning-btn" aria-pressed="false"
+                title="Reasoning: split requests into clauses, carry pronoun context and search plans">Reasoning</button>
+        <button type="button" id="known-cases-btn" aria-pressed="false"
+                title="Known cases: replay saved tool calls for requests in the bundled known-case cache">Known cases</button>
+      </div>
     </div>
     <div class="tb-right">
       <div class="seg seg-small" id="glass-toggle" role="group" aria-label="Glass">
@@ -72,6 +78,8 @@
             <dt>Backend</dt><dd id="m-backend">--</dd>
             <dt>Disk</dt><dd id="m-disk">--</dd>
             <dt>Load time</dt><dd id="m-load">--</dd>
+            <dt>Reasoning</dt><dd id="m-reasoning">--</dd>
+            <dt>Known cases</dt><dd id="m-known-cases">--</dd>
           </dl>
         </section>
 
