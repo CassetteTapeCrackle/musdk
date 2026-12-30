@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 
-from musdk.contract.registry import AppSpec
+from musdk.contract.registry import AppSpec, get_app
 from musdk.contract.schema import Arg, arg_value_type
 from musdk.runtime.agent import Call
 from musdk.runtime.chat import Session
@@ -27,13 +27,20 @@ class SessionStoreError(ValueError):
     """The session file cannot be read, decoded, or written as a valid session."""
 
 
-def save_session(path: Path | str, session: Session, app_name: str) -> None:
-    """Write the session to path atomically, replacing any previous file."""
+def save_session(path: Path | str, session: Session, app_name: str, app_spec: AppSpec | None = None) -> None:
+    """Write the session to path atomically, replacing any previous file.
+
+    The state is written through the app's own snapshot: app_spec when given, else the app registered as
+    app_name, else (an unregistered app) session.state.snapshot(). A session that load_session could not
+    read back (an argument value of the wrong type) is refused here, not at the next start."""
     path = Path(path)
+    spec = app_spec or _registered_spec(app_name)
+    if spec is not None:
+        _check_calls(spec, session, path)
     payload = {
         "version": VERSION,
         "app": app_name,
-        "state": session.state.snapshot(),
+        "state": spec.app.snapshot(session.state) if spec is not None else session.state.snapshot(),
         "pending": _encode_call(session.pending) if session.pending is not None else None,
         "missing": list(session.missing),
         "request": session.request,
@@ -48,6 +55,31 @@ def save_session(path: Path | str, session: Session, app_name: str) -> None:
     _write_atomic(path, text)
 
 
+def _registered_spec(app_name: str) -> AppSpec | None:
+    try:
+        return get_app(app_name)
+    except ValueError:
+        return None
+
+
+def _check_calls(spec: AppSpec, session: Session, path: Path) -> None:
+    calls = [("pending", session.pending)] if session.pending is not None else []
+    calls += [(f"completed[{index}]", call) for index, call in enumerate(session.completed)]
+    for label, call in calls:
+        tool = spec.tools_by_name.get(call.tool)
+        if tool is None:
+            raise SessionStoreError(f"cannot save session to {path}: {label} has unknown tool {call.tool!r}")
+        args_by_name = {arg.name: arg for arg in tool.args}
+        for name, value in call.args.items():
+            if name not in args_by_name:
+                raise SessionStoreError(f"cannot save session to {path}: {label} has unknown argument {name!r}")
+            try:
+                _decode_arg(spec, args_by_name[name], json.loads(json.dumps(_encode_value(value))), path,
+                            f"{label}.args.{name}")
+            except (TypeError, ValueError) as error:
+                raise SessionStoreError(f"cannot save session to {path}: {error}") from error
+
+
 def load_session(path: Path | str, app_spec: AppSpec) -> Session:
     """Read a session written by save_session for app_spec."""
     path = Path(path)
@@ -55,6 +87,8 @@ def load_session(path: Path | str, app_spec: AppSpec) -> Session:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise FileNotFoundError(f"session file not found: {path}") from None
+    except UnicodeDecodeError as error:
+        raise SessionStoreError(f"session file {path} is not valid UTF-8 text: {error}") from error
     except OSError as error:
         raise SessionStoreError(f"cannot read session file {path}: {error}") from error
     try:
@@ -98,7 +132,7 @@ def _write_atomic(path: Path, text: str) -> None:
 
 def _decode_session(payload: Mapping[str, object], app_spec: AppSpec, path: Path) -> Session:
     version = _required_field(payload, "version", path)
-    if isinstance(version, bool) or version != VERSION:
+    if type(version) is not int or version != VERSION:
         raise SessionStoreError(
             f"session file {path} has unsupported version {version!r}; expected {VERSION}"
         )
@@ -147,7 +181,7 @@ def _decode_state(raw: object, app_spec: AppSpec, path: Path) -> object:
         raise SessionStoreError(f"session file {path}: state must be an object")
     try:
         return app_spec.state_from_snapshot(raw)
-    except (ValueError, TypeError, KeyError) as error:
+    except Exception as error:  # an app's state_from_snapshot may fail in any way on a bad file
         raise SessionStoreError(f"session file {path} has invalid app state: {error}") from error
 
 
@@ -176,7 +210,7 @@ def _decode_call(raw: object, app_spec: AppSpec, path: Path, label: str) -> Call
     confidence = raw.get("confidence")
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
         raise SessionStoreError(f"session file {path}: {label} has invalid confidence {confidence!r}")
-    if not math.isfinite(confidence):
+    if not math.isfinite(confidence) or not 0 <= confidence <= 1:
         raise SessionStoreError(f"session file {path}: {label} has invalid confidence {confidence!r}")
     return Call(tool_name, args, float(confidence))
 
@@ -186,7 +220,10 @@ def _decode_arg(app_spec: AppSpec, arg: Arg, raw: object, path: Path, label: str
         if arg.is_required:
             raise SessionStoreError(f"session file {path}: {label} must not be null")
         return None
-    value_type = arg_value_type(app_spec.app, arg)
+    try:
+        value_type = arg_value_type(app_spec.app, arg)
+    except ValueError as error:
+        raise SessionStoreError(f"session file {path}: {label}: {error}") from error
     if value_type == "date":
         if not isinstance(raw, str):
             raise SessionStoreError(f"session file {path}: {label} must be an ISO date")
@@ -218,6 +255,11 @@ def _decode_missing(raw: object, pending: Call | None, app_spec: AppSpec, path: 
         if unknown:
             raise SessionStoreError(
                 f"session file {path}: missing names unknown arguments {unknown} for {pending.tool!r}"
+            )
+        present = [name for name in missing if name in pending.args]
+        if present:
+            raise SessionStoreError(
+                f"session file {path}: missing names arguments the pending call already has {present}"
             )
     return missing
 

@@ -24,11 +24,20 @@ search_depth * search_width * search_width simulated calls and score questions, 
 the user to confirm a call (candidates below the risk gate or with uncertain or missing values are
 skipped). A rejected call is never retried with the same tool and arguments.
 If a split clause does not finish, the whole original request is retried.
+
+Side effects: known-case replay, split clauses and search all try calls before they are final, so the
+app must make that safe. Either app.run is pure (it returns a new state and touches nothing outside it;
+the state must be copyable with copy.deepcopy), or the app has a pure `simulate` hook with the same
+signature as run. When the app has simulate, a run is first played out entirely with simulate, which
+never needs a state copy, and only the calls it ends with are then applied once with the real app.run,
+so a failed replay, a failed split or a rejected search plan never writes anything. State that holds a
+live handle (a database connection, a lock) cannot be copied: it raises a TypeError that says so.
 """
 
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -39,8 +48,8 @@ from functools import cache
 from pathlib import Path
 
 from musdk.contract.registry import AppSpec, resolve_app
-from musdk.contract.schema import App, AppError, Tool
-from musdk.runtime.agent import DONE_QUESTION, TOOL_QUESTION, Agent, Call, Result
+from musdk.contract.schema import App, Tool
+from musdk.runtime.agent import APP_REJECTIONS, DONE_QUESTION, TOOL_QUESTION, Agent, Call, Result
 from musdk.runtime.candidates import content_words, has_phrase, mask_quoted
 from musdk.runtime.compiler import fill, value_options
 from musdk.runtime.dates import date_candidates
@@ -59,6 +68,8 @@ _STATUS_STARTERS = {
     "doesn't", "don't", "didn't", "isn't", "aren't", "wasn't", "weren't",
     "hasn't", "haven't", "hadn't", "needs", "need", "needed", "still", "already", "not",
 }
+# Verbs that only mark a tool name's action (not clause openers), such as "complete_task".
+_CUE_VERBS = ("complete", "edit", "update")
 DEFAULT_FUZZY_THRESHOLD = 0.88
 _FUZZY_MARGIN = 0.05
 _FUZZY_CONTENT_JACCARD = 0.75
@@ -113,6 +124,18 @@ def _pronoun(noun: str, follow_words: tuple[str, ...] = ()) -> re.Pattern[str]:
     )
 
 
+def _copy_state(state: object) -> object:
+    try:
+        return copy.deepcopy(state)
+    except TypeError as error:
+        raise TypeError(
+            f"cannot copy the app state to try a call on it ({error}). Speculative runs need a state that "
+            "copy.deepcopy can copy and an app.run that is pure (it returns a new state and touches "
+            "nothing outside it). If the state holds a live handle such as a database connection or a "
+            "lock, give the app a pure `simulate(state, tool, args)` hook that never writes outside the state."
+        ) from error
+
+
 def _app_of(app: App | AppSpec | str | None = None) -> App:
     """Resolve an App, app spec or registry name; None keeps the default todo app."""
     return resolve_app(app).app
@@ -131,7 +154,15 @@ def _action_cues(app: App, request: str) -> set[str]:
     if app.hints.action_cues is not None:
         return app.hints.action_cues(request)
     written = set(re.findall(r"[a-z]+", mask_quoted(request, " ").lower()))
-    return {tool.name for tool in app.tools if tool.name.split("_")[0] in written}
+    verbs = {*_BASE_ACTIONS, *_CUE_VERBS, *app.hints.action_words}
+    return {tool.name for tool in app.tools if _name_verbs(tool.name, verbs) & written}
+
+
+def _name_verbs(tool_name: str, verbs: set[str]) -> set[str]:
+    """The verb words of a tool name: "add_task" gives add, "expense_delete" gives delete; a name with
+    no known verb falls back to its first word."""
+    words = tool_name.split("_")
+    return {word for word in words if word in verbs} or {words[0]}
 
 
 def _offered_dates(request: str, today: date | None) -> set[date]:
@@ -422,8 +453,35 @@ class ReasoningAgent:
         self.search = search
         self.search_depth = search_depth
         self.search_width = search_width
+        self._simulating = False  # True on the copy that plays a run out with app.simulate
 
     def run(self, request: str, state: object, today: date) -> Result:
+        simulate = getattr(self.app, "simulate", None)
+        if simulate is None or self._simulating:
+            return self._reason(request, state, today)
+        # Play the whole run out with the pure simulate hook, then apply what it ended with once, for real.
+        simulated_app = dataclasses.replace(self.app, run=simulate)
+        simulated_agent = copy.copy(self.agent)
+        if hasattr(simulated_agent, "app"):
+            simulated_agent.app = simulated_app
+        simulated = copy.copy(self)
+        simulated.app = simulated_app
+        simulated.agent = simulated_agent
+        simulated._simulating = True
+        return self._apply(simulated._reason(request, state, today), state)
+
+    def _apply(self, result: Result, state: object) -> Result:
+        """Apply the calls a simulated run made to the real state; the result reports what really ran."""
+        applied: list[Call] = []
+        for call in result.calls:
+            try:
+                state = self.app.run(state, call.tool, call.args)
+            except APP_REJECTIONS as error:
+                return Result("stuck", state, applied, reason=f"the app rejected the call: {error}", pending=call)
+            applied.append(call)
+        return dataclasses.replace(result, state=state)
+
+    def _reason(self, request: str, state: object, today: date) -> Result:
         known = self._run_known_case(request, state, today)
         if known is not None:
             return known
@@ -453,7 +511,7 @@ class ReasoningAgent:
         if stored_calls is None:
             return None
         tools_by_name = {tool.name: tool for tool in self.app.tools}
-        replay_state = copy.deepcopy(state)
+        replay_state = state if self._simulating else _copy_state(state)
         calls: list[Call] = []
         try:
             for stored in stored_calls:
@@ -465,7 +523,7 @@ class ReasoningAgent:
                     return None
                 replay_state = self.app.run(replay_state, call.tool, call.args)
                 calls.append(call)
-        except AppError:
+        except APP_REJECTIONS:
             return None
         return Result("done", replay_state, calls, reason="known case")
 
@@ -514,8 +572,8 @@ class ReasoningAgent:
                     if call is None:
                         continue
                     try:
-                        simulated = self.app.run(copy.deepcopy(node.state), call.tool, call.args)
-                    except AppError:
+                        simulated = self._simulate(node.state, call)
+                    except APP_REJECTIONS:
                         continue
                     after_snapshot = self.app.snapshot(simulated)
                     if after_snapshot == before_snapshot or after_snapshot == root_snapshot:
@@ -536,12 +594,27 @@ class ReasoningAgent:
         if best is None:
             return stuck
         state = stuck.state
+        applied: list[Call] = []
         for call in best.calls:
             try:
                 state = self.app.run(state, call.tool, call.args)
-            except AppError:
-                return stuck
+            except APP_REJECTIONS as error:
+                if not applied:
+                    return stuck
+                # Earlier calls of the plan ran: report them, with the state they made.
+                return Result("stuck", state, [*stuck.calls, *applied],
+                              reason=f"the app rejected the call: {error}", pending=call)
+            applied.append(call)
         return Result("done", state, [*stuck.calls, *best.calls], reason="search")
+
+    def _simulate(self, state: object, call: Call) -> object:
+        """The state after a call tried for a plan, without touching the real state or anything outside it."""
+        if self._simulating:
+            return self.app.run(state, call.tool, call.args)
+        simulate = getattr(self.app, "simulate", None)
+        if simulate is not None:
+            return simulate(state, call.tool, call.args)
+        return self.app.run(_copy_state(state), call.tool, call.args)
 
     def _search_call(self, request: str, stuck: Result, node: _Plan, tool: Tool, probability: float,
                      rejected: Call | None, backend: Backend, model_state: State, today: date) -> Call | None:

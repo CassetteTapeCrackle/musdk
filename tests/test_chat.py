@@ -1,4 +1,7 @@
+from dataclasses import replace
 from datetime import date
+
+import pytest
 
 from musdk.apps import table, todo
 from musdk.runtime import chat
@@ -260,3 +263,219 @@ def test_table_app_skips_todo_query_and_runs_agent():
     assert agent.runs == 1
     assert session == chat.Session(table.STARTING_STATE)
     assert answer == "Nothing to do."
+
+
+# --- confirm resumes without running calls twice (H17) ---
+
+
+class CountingApp:
+    """A todo App whose run counts every call, to prove no call is applied twice."""
+
+    def __init__(self):
+        self.runs = []
+        self.app = replace(todo.APP, run=self._run)
+
+    def _run(self, state, tool, args):
+        self.runs.append((tool, dict(args)))
+        return todo.run(state, tool, args)
+
+
+class RunningAgent:
+    """An agent that really applies its calls through app.run, like Agent does."""
+
+    def __init__(self, app, pending_first, steps_after):
+        self.app = app
+        self.pending_first = pending_first
+        self.steps_after = steps_after
+        self.requests = 0
+
+    def run(self, request, state, today):
+        self.requests += 1
+        if self.requests == 1:
+            return Result("ask", state, [], reason="not sure enough for this risk", pending=self.pending_first)
+        calls = []
+        for tool, args in self.steps_after:
+            state = self.app.run(state, tool, args)
+            calls.append(Call(tool, args, 0.9))
+        return Result("done", state, calls)
+
+
+def test_confirm_runs_each_resumed_call_once_and_reports_all():
+    counting = CountingApp()
+    app = counting.app
+    three = todo.TodoState((todo.Task(1, "a"), todo.Task(2, "b"), todo.Task(3, "c")))
+    agent = RunningAgent(app, Call("delete_task", {"task": 1}, 0.7),
+                         [("complete_task", {"task": 2}), ("rename_task", {"task": 3, "title": "cc"})])
+    session, _ = chat.send(agent, chat.Session(three), "delete a; complete b; rename c to cc", TODAY)
+    assert session.resume
+
+    confirmed, reply = chat.confirm(agent, session)
+
+    assert [tool for tool, _ in counting.runs] == ["delete_task", "complete_task", "rename_task"]
+    assert confirmed.state.tasks[0].is_done and confirmed.state.tasks[1].title == "cc"
+    assert reply.count("Done:") == 3 and "complete task (task: b)" in reply
+    assert [call.tool for call in confirmed.last_applied] == ["delete_task", "complete_task", "rename_task"]
+
+
+# --- reloaded session needs the agent to resume (H22) ---
+
+
+def test_confirm_of_resuming_session_without_agent_raises_before_applying():
+    counting = CountingApp()
+    session = chat.Session(TWO, pending=Call("delete_task", {"task": 1}, 0.7), request="delete buy milk; x",
+                           today=TODAY, resume=True)
+
+    with pytest.raises(ValueError, match="pass the agent"):
+        chat.confirm(counting.app, session)
+
+    assert counting.runs == []
+
+
+def test_confirm_of_resuming_session_with_agent_resumes():
+    after_delete = todo.run(TWO, "delete_task", {"task": 1})
+    final = todo.run(after_delete, "complete_task", {"task": 2})
+    agent = SequenceAgent([Result("done", final, [Call("complete_task", {"task": 2}, 0.9)])])
+    session = chat.Session(TWO, pending=Call("delete_task", {"task": 1}, 0.7), request="r", today=TODAY,
+                           resume=True)
+
+    confirmed, _ = chat.confirm(agent, session)
+
+    assert confirmed.state == final
+
+
+# --- last_applied (M27) ---
+
+
+def test_send_records_the_calls_it_applied():
+    after = todo.run(MILK, "add_task", {"title": "call mom"})
+    call = Call("add_task", {"title": "call mom"}, 0.9)
+    agent = FixedAgent(Result("done", after, [call]))
+
+    session, _ = chat.send(agent, chat.Session(MILK), "add call mom", TODAY)
+
+    assert session.last_applied == (call,)
+
+
+def test_confirm_records_the_confirmed_call_and_cancel_clears_it():
+    delete = Call("delete_task", {"task": 1}, 0.4)
+    session = chat.Session(MILK, pending=delete)
+
+    confirmed, _ = chat.confirm(todo.APP, session)
+    cancelled, _ = chat.cancel(session)
+
+    assert confirmed.last_applied == (delete,)
+    assert cancelled.last_applied == ()
+    assert chat.Session(MILK).last_applied == ()
+
+
+def test_a_later_turn_does_not_keep_the_previous_last_applied():
+    agent = ask(Call("set_due_date", {"task": 1}, 0.9), ["due"])
+    session, _ = chat.send(agent, chat.Session(MILK), "set a date", TODAY)
+    session = replace(session, last_applied=(Call("add_task", {"title": "x"}, 0.9),))
+
+    after, _ = chat.send(agent, session, "tomorrow", TODAY)
+
+    assert after.last_applied == ()
+
+
+# --- answers the chat reads (M31) ---
+
+
+@pytest.mark.parametrize("word", ["yes", "Yes!", "ok", "y", "confirm."])
+def test_yes_at_a_confirmation_confirms(word):
+    session = chat.Session(MILK, pending=Call("delete_task", {"task": 1}, 0.4))
+    agent = FixedAgent(Result("done", MILK, []))
+
+    after, reply = chat.send(agent, session, word, TODAY)
+
+    assert after.state.tasks == () and "Done: delete task" in reply
+    assert agent.runs == 0
+
+
+def test_yes_while_a_value_is_missing_is_the_value():
+    agent = ask(Call("rename_task", {"task": 1}, 0.9), ["title"])
+    session, _ = chat.send(agent, chat.Session(MILK), "rename milk", TODAY)
+
+    after, _ = chat.send(agent, session, "yes", TODAY)
+
+    assert after.pending.args["title"] == "yes"
+
+
+@pytest.mark.parametrize("word", ["Cancel.", "cancel!", "  Never mind. "])
+def test_cancel_word_ignores_trailing_punctuation(word):
+    session = chat.Session(MILK, pending=Call("delete_task", {"task": 1}, 0.4))
+
+    after, reply = chat.send(FixedAgent(Result("done", MILK, [])), session, word, TODAY)
+
+    assert after == chat.Session(MILK) and "Cancelled" in reply
+
+
+class RowAgent:
+    app = table.APP
+
+    def __init__(self, pending, ask_for):
+        self.result = Result("ask", table.STARTING_STATE, [], ask_for=ask_for, pending=pending)
+
+    def run(self, request, state, today):
+        return self.result
+
+
+@pytest.mark.parametrize("answer", ["2", "row 2", "Row 2: Ben, designer, Lyon", "Ben, designer, Lyon"])
+def test_item_question_is_answered_by_id_short_label_or_title(answer):
+    agent = RowAgent(Call("delete_row", {}, 0.9), ["row"])
+    session, _ = chat.send(agent, chat.Session(table.STARTING_STATE), "delete a row", TODAY)
+
+    after, _ = chat.send(agent, session, answer, TODAY)
+
+    assert after.pending.args == {"row": 2} and after.can_confirm
+
+
+def test_item_question_with_unknown_id_is_not_read():
+    agent = RowAgent(Call("delete_row", {}, 0.9), ["row"])
+    session, _ = chat.send(agent, chat.Session(table.STARTING_STATE), "delete a row", TODAY)
+
+    _, reply = chat.send(agent, session, "99", TODAY)
+
+    assert "Starting a new request." in reply
+
+
+def test_missing_text_the_app_refuses_is_asked_again():
+    pending = Call("rename_column", {"old": "name"}, 0.9)
+    agent = RowAgent(pending, ["new"])
+    session, _ = chat.send(agent, chat.Session(table.STARTING_STATE), "rename name", TODAY)
+
+    after, reply = chat.send(agent, session, "role", TODAY)
+
+    assert after.missing == ("new",) and after.pending == pending
+    assert "already exists" in reply and "What should the new be?" in reply
+
+
+def test_missing_text_the_app_accepts_goes_to_confirmation():
+    agent = RowAgent(Call("rename_column", {"old": "name"}, 0.9), ["new"])
+    session, _ = chat.send(agent, chat.Session(table.STARTING_STATE), "rename name", TODAY)
+
+    after, _ = chat.send(agent, session, "person", TODAY)
+
+    assert after.can_confirm and after.pending.args["new"] == "person"
+
+
+# --- call keys (M32) ---
+
+
+def test_call_key_accepts_unhashable_argument_values():
+    first = Call("t", {"a": [1, [2]], "b": {"x": {1, 2}}, "c": date(2027, 1, 1)}, 0.9)
+    same = Call("t", {"c": date(2027, 1, 1), "b": {"x": {2, 1}}, "a": [1, [2]]}, 0.5)
+    other = Call("t", {"a": [1, [3]], "b": {"x": {1, 2}}, "c": date(2027, 1, 1)}, 0.9)
+
+    assert hash(chat._call_key(first)) == hash(chat._call_key(same))
+    assert chat._call_key(first) == chat._call_key(same)
+    assert chat._call_key(first) != chat._call_key(other)
+
+
+def test_resume_guard_works_with_list_arguments():
+    first = Call("t", {"ids": [1, 2]}, 0.9)
+    session = chat.Session(MILK, pending=first, request="r", today=TODAY, resume=True)
+    agent = FixedAgent(Result("done", MILK, [first]))
+    state, _ = chat._resume(todo.APP, session, agent, MILK, (first,), agent.result, [])
+
+    assert state.state == MILK

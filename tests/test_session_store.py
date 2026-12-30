@@ -244,3 +244,156 @@ def test_arg_value_type_rejects_an_unknown_declared_type():
     app = App("x", "x", (), lambda state, tool, args: state, lambda state: {}, {})
     with pytest.raises(ValueError, match="unknown value_type"):
         arg_value_type(app, Arg("note", "note", value_type="integer"))
+
+
+# --- snapshot through the app (H21) ---
+
+
+class _PlainState:
+    """A state with no snapshot method: the app describes it."""
+
+    def __init__(self, items):
+        self.items = tuple(items)
+
+
+def _plain_spec() -> AppSpec:
+    tools = (Tool("add_item", "Add an item.", "add", (Arg("title", "text"),)),)
+    app = App(
+        name="plain", description="Plain items.", tools=tools,
+        run=lambda state, tool, args: state,
+        snapshot=lambda state: {"items": list(state.items)},
+        item_options={},
+    )
+    return AppSpec("plain", app, _PlainState(()), {tool.name: tool for tool in tools},
+                   lambda snapshot: _PlainState(snapshot["items"]))
+
+
+def test_save_uses_the_app_snapshot_when_state_has_no_snapshot_method(tmp_path):
+    spec = _plain_spec()
+    path = tmp_path / "plain.json"
+    session = Session(_PlainState(["a", "b"]), pending=Call("add_item", {"title": "c"}, 0.8))
+
+    save_session(path, session, "plain", spec)
+    loaded = load_session(path, spec)
+
+    assert loaded.state.items == ("a", "b")
+    assert json.loads(path.read_text(encoding="utf-8"))["state"] == {"items": ["a", "b"]}
+
+
+def test_save_finds_a_registered_app_by_name_without_a_spec(tmp_path):
+    path = tmp_path / "todo.json"
+    state = todo.run(todo.STARTING_STATE, "add_task", {"title": "x"})
+
+    save_session(path, Session(state), "todo")
+
+    assert load_session(path, get_app("todo")).state == state
+
+
+# --- a session that cannot be read back is refused at save (M15) ---
+
+
+def test_save_refuses_an_int_item_id_the_app_declares_as_str(tmp_path):
+    tools = (Tool("pick", "Pick one.", "edit", (Arg("note", "note"),)),)
+    app = App("notes", "Notes.", tools, lambda state, tool, args: state, lambda state: {}, {})
+    spec = AppSpec("notes", app, None, {tool.name: tool for tool in tools}, lambda snapshot: object())
+    path = tmp_path / "notes.json"
+
+    with pytest.raises(SessionStoreError, match="note must be a string"):
+        save_session(path, Session(_PlainState(()), pending=Call("pick", {"note": 4}, 0.8)), "notes", spec)
+
+    assert not path.exists()
+
+
+def test_save_refuses_a_completed_call_of_the_wrong_type(tmp_path):
+    path = tmp_path / "bad.json"
+    session = Session(todo.STARTING_STATE, completed=(Call("complete_task", {"task": "one"}, 0.9),))
+
+    with pytest.raises(SessionStoreError, match=r"completed\[0\]"):
+        save_session(path, session, "todo")
+
+
+def test_save_refuses_an_unknown_value_type_and_load_reports_it(tmp_path):
+    tools = (Tool("pick", "Pick one.", "edit", (Arg("note", "note", value_type="float"),)),)
+    app = App("notes", "Notes.", tools, lambda state, tool, args: state, lambda state: {}, {})
+    spec = AppSpec("notes", app, None, {tool.name: tool for tool in tools}, lambda snapshot: object())
+    path = tmp_path / "notes.json"
+
+    with pytest.raises(SessionStoreError, match="unknown value_type"):
+        save_session(path, Session(_PlainState(()), pending=Call("pick", {"note": 4}, 0.8)), "notes", spec)
+    path.write_text(json.dumps({
+        "version": 1, "app": "notes", "state": {}, "missing": [], "request": "", "today": None,
+        "resume": False, "completed": [],
+        "pending": {"tool": "pick", "args": {"note": 4}, "confidence": 0.8},
+    }), encoding="utf-8")
+    with pytest.raises(SessionStoreError, match="unknown value_type"):
+        load_session(path, spec)
+
+
+# --- bad files (M30, L-36) ---
+
+
+def _saved_payload(tmp_path, session=None):
+    path = tmp_path / "session.json"
+    save_session(path, session or Session(todo.STARTING_STATE, pending=Call("rename_task", {"task": 1}, 0.6),
+                                          missing=("title",)), "todo")
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_load_rejects_a_file_that_is_not_utf8(tmp_path):
+    path = tmp_path / "session.json"
+    path.write_bytes(b"\xff\xfe{\x80")
+
+    with pytest.raises(SessionStoreError, match="UTF-8"):
+        load_session(path, get_app("todo"))
+
+
+@pytest.mark.parametrize("version", [1.0, True, "1"])
+def test_load_rejects_a_version_that_is_not_the_integer_one(tmp_path, version):
+    path, payload = _saved_payload(tmp_path)
+    payload["version"] = version
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(SessionStoreError, match="version"):
+        load_session(path, get_app("todo"))
+
+
+@pytest.mark.parametrize("confidence", [-0.1, 1.5, True, "high", float("nan"), float("inf")])
+def test_load_rejects_a_confidence_outside_zero_to_one(tmp_path, confidence):
+    path, payload = _saved_payload(tmp_path)
+    payload["pending"]["confidence"] = confidence
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(SessionStoreError, match="confidence"):
+        load_session(path, get_app("todo"))
+
+
+def test_load_accepts_confidence_at_the_bounds(tmp_path):
+    path, payload = _saved_payload(tmp_path)
+    for value in (0, 1):
+        payload["pending"]["confidence"] = value
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        assert load_session(path, get_app("todo")).pending.confidence == value
+
+
+def test_load_rejects_a_missing_name_the_pending_call_already_has(tmp_path):
+    path, payload = _saved_payload(tmp_path)
+    payload["missing"] = ["task"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(SessionStoreError, match="already has"):
+        load_session(path, get_app("todo"))
+
+
+@pytest.mark.parametrize("error", [AttributeError("x"), RuntimeError("x"), TypeError("x"), KeyError("x")])
+def test_load_wraps_any_failure_of_state_from_snapshot(tmp_path, error):
+    spec = _plain_spec()
+
+    def broken(snapshot):
+        raise error
+
+    spec = AppSpec(spec.name, spec.app, spec.starting_state, spec.tools_by_name, broken)
+    path = tmp_path / "plain.json"
+    save_session(path, Session(_PlainState(["a"])), "plain", spec)
+
+    with pytest.raises(SessionStoreError, match="invalid app state"):
+        load_session(path, spec)

@@ -1,5 +1,6 @@
 import json
 import re
+import threading
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -23,7 +24,7 @@ from musdk.runtime.agent import (
 )
 from musdk.runtime.compiler import NOT_SPECIFIED
 from musdk.runtime.decision import Backend, Decision
-from musdk.runtime.reasoning import KnownCaseStore, ReasoningAgent, split_request
+from musdk.runtime.reasoning import KnownCaseStore, ReasoningAgent, _action_cues, split_request
 
 MONDAY = date(2026, 12, 21)
 TODAY = date(2026, 12, 28)
@@ -1237,3 +1238,224 @@ def test_split_uses_todo_verbs_only_for_the_todo_app():
     request = "complete the report and tick it off"
     assert split_request(request, "table") == [request]
     assert split_request(request, APP) == ["complete the report", "tick it off"]
+
+
+# --- Side-effect safety: speculative runs never write outside the state --------------------------------
+
+
+class _LedgerApp(App):
+    """A todo app whose run also writes to an external ledger, like a database write would."""
+
+    def simulate(self, state, tool, args):
+        return APP.run(state, tool, args)
+
+
+def _ledger_app(with_simulate=True):
+    ledger = []
+
+    def run(state, tool, args):
+        new_state = APP.run(state, tool, args)
+        ledger.append((tool, dict(args)))  # the external write, after the app accepted the call
+        return new_state
+
+    cls = _LedgerApp if with_simulate else App
+    return cls(APP.name, APP.description, APP.tools, run, APP.snapshot, APP.item_options), ledger
+
+
+def test_search_with_simulate_writes_only_the_adopted_plan():
+    server, ledger = _ledger_app()
+    model = PlanSearchModel({"complete_task": 0.5, "delete_task": 0.45})
+    settings = Settings(act_at={"add": 0.5, "edit": 0.4, "delete": 0.3})
+    agent = Agent(server, model, settings)
+
+    result = ReasoningAgent(agent, app=server, search=True).run("finish the milk thing", STATE, MONDAY)
+
+    assert result.outcome == "done" and result.reason == "search"
+    assert ledger == [("complete_task", {"task": 1})]
+    assert result.state.tasks[0].is_done and not STATE.tasks[0].is_done
+
+
+def test_search_with_simulate_and_no_plan_writes_nothing():
+    server, ledger = _ledger_app()
+    model = PlanSearchModel({"complete_task": 0.5, "delete_task": 0.45}, done_prob=0.3)
+    settings = Settings(act_at={"add": 0.5, "edit": 0.4, "delete": 0.3})
+
+    result = ReasoningAgent(Agent(server, model, settings), app=server, search=True).run(
+        "finish the milk thing", STATE, MONDAY)
+
+    assert result.outcome == "stuck" and result.calls == []
+    assert ledger == []
+
+
+def test_failed_known_case_replay_with_simulate_writes_nothing():
+    server, ledger = _ledger_app()
+    store = KnownCaseStore(ROOT / "never-saved.json")
+    store._cases = {"finish the milk thing": [
+        {"tool": "complete_task", "args": {"task": 1}},
+        {"tool": "clear_due_date", "args": {"task": 1}},  # the milk task has no due date: rejected
+    ]}
+    store.load = lambda: None
+    underlying = RecordingAgent()
+
+    result = ReasoningAgent(underlying, app=server, known_cases=store).run("finish the milk thing", STATE, MONDAY)
+
+    assert underlying.requests == ["finish the milk thing"]
+    assert (result.outcome, result.calls, result.state) == ("decline", [], STATE)
+    assert ledger == []
+
+
+class _AppAgent:
+    """An agent that runs its app for the request "tick off <name>" and asks for any other."""
+
+    def __init__(self, app):
+        self.app = app
+
+    def run(self, request, state, today):
+        ids = {"tick off buy milk": 1, "tick off call the dentist": 2}
+        if request not in ids:
+            return Result("ask", state, [], reason="scripted ask", ask_for=["task"])
+        call = Call("complete_task", {"task": ids[request]}, 0.9)
+        return Result("done", self.app.run(state, call.tool, call.args), [call])
+
+
+def test_failed_split_fallback_with_simulate_writes_nothing():
+    server, ledger = _ledger_app()
+
+    result = ReasoningAgent(_AppAgent(server), app=server).run(
+        "tick off buy milk; tick off the plumber", STATE, MONDAY)
+
+    assert (result.outcome, result.calls, result.state) == ("ask", [], STATE)
+    assert ledger == []
+
+
+def test_split_with_simulate_applies_each_call_once_and_reports_it():
+    server, ledger = _ledger_app()
+
+    result = ReasoningAgent(_AppAgent(server), app=server).run(
+        "tick off buy milk; tick off call the dentist", STATE, MONDAY)
+
+    assert result.outcome == "done" and result.reason == "split"
+    assert ledger == [("complete_task", {"task": 1}), ("complete_task", {"task": 2})]
+    assert [call.args for call in result.calls] == [{"task": 1}, {"task": 2}]
+    assert all(task.is_done for task in result.state.tasks)
+
+
+def test_simulate_that_disagrees_with_run_reports_what_really_ran():
+    calls_run = []
+
+    def run(state, tool, args):
+        calls_run.append(args["task"])
+        if args["task"] == 2:
+            raise AppError("the dentist task is locked")
+        return APP.run(state, tool, args)
+
+    server = _LedgerApp(APP.name, APP.description, APP.tools, run, APP.snapshot, APP.item_options)
+
+    result = ReasoningAgent(_AppAgent(server), app=server).run(
+        "tick off buy milk; tick off call the dentist", STATE, MONDAY)
+
+    assert result.outcome == "stuck" and "rejected" in result.reason
+    assert [call.args for call in result.calls] == [{"task": 1}]
+    assert result.state.tasks[0].is_done and not result.state.tasks[1].is_done
+    assert result.pending.args == {"task": 2}
+
+
+class _Handle:
+    """State that holds a live handle, so copy.deepcopy cannot copy it."""
+
+    def __init__(self, n=0):
+        self.n = n
+        self.lock = threading.Lock()
+
+
+def _bump(state, tool=None, args=None):
+    new_state = _Handle(state.n + 1)
+    new_state.lock = state.lock
+    return new_state
+
+
+class _HandleApp(App):
+    simulate = staticmethod(_bump)
+
+
+def _handle_app(with_simulate):
+    cls = _HandleApp if with_simulate else App
+    return cls("handle", "bumps a counter", (Tool("bump", "add one", "edit", ()),), _bump,
+               lambda state: {"n": state.n}, {})
+
+
+def _bump_store(tmp_path):
+    store = KnownCaseStore(tmp_path / "known.json")
+    store.save("bump it", [Call("bump", {}, 1.0)])
+    return store
+
+
+def test_known_case_replay_on_uncopyable_state_explains_the_contract(tmp_path):
+    app = _handle_app(with_simulate=False)
+    reasoning = ReasoningAgent(RecordingAgent(), app=app, known_cases=_bump_store(tmp_path))
+
+    with pytest.raises(TypeError, match="simulate"):
+        reasoning.run("bump it", _Handle(), MONDAY)
+
+
+def test_known_case_replay_on_uncopyable_state_works_with_simulate(tmp_path):
+    app = _handle_app(with_simulate=True)
+    reasoning = ReasoningAgent(RecordingAgent(), app=app, known_cases=_bump_store(tmp_path))
+
+    result = reasoning.run("bump it", _Handle(), MONDAY)
+
+    assert result.outcome == "done" and result.reason == "known case"
+    assert result.state.n == 1
+
+
+class _CoinFlipBackend(Backend):
+    """Answers yes to every yes/no question and splits every choice evenly, so no tool clearly wins."""
+
+    name = "coin-flip"
+
+    def _choice(self, state, question, options, kind):
+        probs = [0.05, 0.95] if kind == "noul" else [1 / len(options)] * len(options)
+        return Decision(question, options, probs, kind)
+
+
+@pytest.mark.parametrize("with_simulate", [False, True])
+def test_search_on_uncopyable_state(with_simulate):
+    app = _handle_app(with_simulate)
+    agent = Agent(app, _CoinFlipBackend(), Settings(act_at={"edit": 0.0}))
+    reasoning = ReasoningAgent(agent, app=app, search=True)
+
+    if not with_simulate:
+        with pytest.raises(TypeError, match="simulate"):
+            reasoning.run("bump it", _Handle(), MONDAY)
+        return
+    result = reasoning.run("bump it", _Handle(), MONDAY)
+    assert result.outcome == "done" and result.reason == "search" and result.state.n == 1
+
+
+@pytest.mark.parametrize("error", [ValueError("bad value"), KeyError("task")])
+def test_value_error_from_a_rejected_call_does_not_crash_search(error):
+    def run(state, tool, args):
+        if tool == "clear_due_date":
+            raise error
+        return APP.run(state, tool, args)
+
+    server = App(APP.name, APP.description, APP.tools, run, APP.snapshot, APP.item_options)
+    model = PlanSearchModel({"clear_due_date": 0.5, "complete_task": 0.45})
+    settings = Settings(act_at={"add": 0.5, "edit": 0.4, "delete": 0.3})
+
+    result = ReasoningAgent(Agent(server, model, settings), app=server, search=True).run(
+        "finish the milk thing", STATE, MONDAY)
+
+    assert result.outcome == "done" and result.reason == "search"
+    assert [call.tool for call in result.calls] == ["complete_task"]
+
+
+def test_noun_first_tool_names_cue_on_their_verb():
+    tools = (Tool("expense_add", "add an expense", "add", ()), Tool("expense_delete", "delete one", "delete", ()),
+             Tool("complete_task", "tick a task off", "edit", ()))
+    app = App("expenses", "an expense tracker", tools, lambda state, tool, args: state, lambda state: {}, {})
+
+    assert _action_cues(app, "add an expense for lunch") == {"expense_add"}
+    assert _action_cues(app, "delete the expense") == {"expense_delete"}
+    assert _action_cues(app, "complete the task") == {"complete_task"}
+    assert _action_cues(app, "show my expenses") == set()
