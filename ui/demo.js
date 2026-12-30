@@ -281,8 +281,8 @@ function renderWidget() {
     }))
   );
   const pending = ui.payload.pending;
-  const lastReply = [...history].reverse().find((entry) => entry.role === "assistant");
-  widget.setPending(pending ? { ...pending, summary: lastReply ? lastReply.content : "" } : null);
+  const action = pending?.tool ? `Confirm ${pending.tool.replaceAll("_", " ")}?` : "Confirm this action?";
+  widget.setPending(pending ? { ...pending, summary: action } : null);
   widget.setModelLabel(activeModelLabel());
 }
 
@@ -363,7 +363,7 @@ function drawRssChart(telemetry) {
   const { ctx, width, height } = setupCanvas(canvas);
   const samples = telemetry.samples || [];
   if (width < 10 || samples.length === 0) return;
-  const pad = { left: 44, right: 6, top: 8, bottom: 8 };
+  const pad = { left: 52, right: 6, top: 8, bottom: 8 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
   const values = samples.map((s) => s.rssMib);
@@ -384,11 +384,12 @@ function drawRssChart(telemetry) {
   ctx.fillStyle = INK_SOFT;
   ctx.textBaseline = "middle";
   ctx.textAlign = "right";
+  const decimals = hi - lo < 10 ? 1 : 0;
   for (const v of [hi, (hi + lo) / 2, lo]) {
     ctx.fillStyle = HAIRLINE;
     ctx.fillRect(pad.left, Math.round(y(v)) + 0.5, plotW, 1);
     ctx.fillStyle = INK_SOFT;
-    ctx.fillText(`${v.toFixed(0)} MiB`, pad.left - 6, y(v));
+    ctx.fillText(`${v.toFixed(decimals)} MiB`, pad.left - 6, y(v));
   }
 
   // Event ticks.
