@@ -5,12 +5,13 @@ select it. Every stage is a list of explicit commands: ``musdk ...`` commands ru
 through musdk.cli.main. The mix, rows and train stages run subprocesses: the model adapter
 named by the recipe's ``model_adapter`` builds the rows and train commands, and a recipe without one
 keeps running ``train.command`` as before. The first failing command stops the run. Paths in a recipe are relative to the working directory.
-The recipe schema is documented in docs/sdk-guide.md. $MUSDK_DATA, $MUSDK_CONFIGS and $MUSDK_EXAMPLES in a recipe stand for the installed resource directories.
+The recipe schema is documented in docs/sdk-guide.md. $MUSDK_DATA, $MUSDK_CONFIGS, $MUSDK_EXAMPLES and $MUSDK_RECIPES in a recipe stand for the installed resource directories.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import platform
 import shlex
 import subprocess
@@ -30,6 +31,7 @@ STAGES = ("check", "export", "known-cases", "mix", "rows", "train", "calibrate",
 _RECIPE_SECTION_BY_STAGE = {"export": "export", "known-cases": "known_cases", "mix": "mix", "rows": "rows",
                             "train": "train", "calibrate": "calibrate", "eval": "eval", "gate": "gate",
                             "build-onnx": "onnx"}
+_ENVIRONMENT = ("MUSDK_APPS", "MUSDK_BACKENDS", "MUSDK_MODELS")
 _EVAL_FLAGS = (("reasoning", "--reasoning"), ("search", "--search"),
                ("fuzzy_known_cases", "--fuzzy-known-cases"))
 
@@ -54,15 +56,22 @@ class StageRecord:
     error: str | None = None
 
 
-def _strings(value: object) -> Iterable[str]:
+_PATH_KEYS = frozenset({"workdir", "splits", "files", "file", "input", "inputs", "out", "out_dir", "outputs",
+                        "data", "eval_data", "stage2_data", "checkpoint", "calibration", "known_cases",
+                        "champion", "command", "options", "model"})
+
+
+def _path_strings(value: object, key: str | None = None) -> Iterable[str]:
+    """Strings held under path-bearing recipe keys; a name such as "no-heldout-leak" is not one."""
     if isinstance(value, str):
-        yield value
+        if key in _PATH_KEYS:
+            yield value
     elif isinstance(value, Mapping):
-        for item in value.values():
-            yield from _strings(item)
+        for name, item in value.items():
+            yield from _path_strings(item, name if name in _PATH_KEYS else key)
     elif isinstance(value, list):
         for item in value:
-            yield from _strings(item)
+            yield from _path_strings(item, key)
 
 
 def load_recipe(path: Path | str) -> dict[str, object]:
@@ -72,7 +81,7 @@ def load_recipe(path: Path | str) -> dict[str, object]:
     for key in ("name", "app"):
         if not isinstance(recipe.get(key), str) or not recipe[key]:
             raise ValueError(f"{path}: recipe needs a non-empty string {key!r}")
-    for value in _strings(recipe):
+    for value in _path_strings(recipe):
         ensure_not_heldout(value)
     return recipe
 
@@ -316,7 +325,17 @@ def _input_files(recipe: Mapping[str, object]) -> list[str]:
     return list(dict.fromkeys(candidates))
 
 
+def _is_full_ok_run(path: Path) -> bool:
+    try:
+        earlier = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(earlier, dict) and earlier.get("status") == "ok" and earlier.get("partial") is False
+
+
 def _selected(only: Sequence[str] | None, skip: Sequence[str]) -> set[str]:
+    if only is not None and not only:
+        raise ValueError(f"--only needs at least one stage name; choose from {', '.join(STAGES)}")
     unknown = [name for name in (*(only or ()), *skip) if name not in STAGES]
     if unknown:
         raise ValueError(f"unknown stage(s) {', '.join(unknown)}; choose from {', '.join(STAGES)}")
@@ -372,6 +391,7 @@ def run_recipe(recipe_path: Path | str, *, only: Sequence[str] | None = None, sk
             record = run_stage(stage, recipe)
             records.append(record)
             failed = record.status != "ok"
+    partial = bool(set(STAGES) - selected)
     provenance = {
         "recipe": str(recipe_path),
         "recipe_sha256": sha256_file(recipe_path),
@@ -380,17 +400,24 @@ def run_recipe(recipe_path: Path | str, *, only: Sequence[str] | None = None, sk
         "backend": recipe.get("backend", "lexical"),
         "model": recipe.get("model"),
         "model_adapter": recipe.get("model_adapter"),
+        "environment": {name: os.environ.get(name) for name in _ENVIRONMENT},
         "git_commit": _git_commit(),
         "python": platform.python_version(),
         "started_at": started_at,
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "status": "failed" if failed else "ok",
+        "partial": partial,
         "inputs": {path: sha256_file(path) if Path(path).is_file() else None
                    for path in _input_files(recipe)},
         "stages": [vars(record) for record in records],
     }
     target = out or workdir(recipe) / "provenance.json"
+    if out is None and partial and _is_full_ok_run(target):
+        target = target.with_name("provenance-partial.json")  # keep the earlier full run's record
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+    for record in records:
+        if record.status == "failed":
+            print(f"error: stage {record.name!r} failed: {record.error}", file=sys.stderr)
     print(f"pipeline {provenance['status']}: wrote {target}")
     return 1 if failed else 0

@@ -3,7 +3,8 @@
 An adapter names one model family and builds the argv lists for its rows export, its training run and
 its ONNX build. Laya and Crivo are registered here. Another family registers its own adapter with
 ``register_model_adapter`` from a module listed in MUSDK_MODELS (comma separated) or from an
-"musdk.models" entry point. A plugin that fails to import stops the load with its own error.
+"musdk.models" entry point. A plugin that fails to load stops the load with a RuntimeError that names
+the plugin source and module.
 """
 
 from __future__ import annotations
@@ -65,23 +66,66 @@ def _rows_command(script: str) -> Callable[[Path, Path, float, str], list[str]]:
     return build
 
 
-def _laya_train_command(train: Mapping[str, object], python: str) -> list[str]:
+def _require_keys(family: str, train: Mapping[str, object], alternative: str = "") -> None:
     for key in ("data", "base", "out"):
         if train.get(key) is None:
-            raise ValueError(f"laya training needs train.{key}")
-    command = [python, *_tool("finetune_laya"), "--data", str(train["data"]), "--base", str(train["base"]),
-               "--out", str(train["out"])]
-    if train.get("device") is not None:
-        command += ["--device", str(train["device"])]
+            raise ValueError(f"{family} training needs train.{key}{alternative}")
+
+
+def _forward(train: Mapping[str, object], flags: Mapping[str, str]) -> list[str]:
+    """``--flag value`` pairs for the recipe keys that are present, in the order of flags."""
+    command: list[str] = []
+    for key, flag in flags.items():
+        if train.get(key) is not None:
+            command += [flag, str(train[key])]
     return command
 
 
+_LAYA_TRAIN_FLAGS = {
+    "eval_data": "--eval-data", "device": "--device", "epochs": "--epochs", "micro_batch": "--micro-batch",
+    "grad_accum": "--grad-accum", "eval_batch": "--eval-batch", "encoder_lr": "--encoder-lr",
+    "head_lr": "--head-lr", "loss": "--loss", "seed": "--seed", "max_len": "--max-len",
+    "head_max_len": "--head-max-len",
+}
+_LAYA_STAGES_FLAGS = {
+    "device": "--device", "epochs1": "--epochs1", "epochs2": "--epochs2", "lr1": "--lr1", "lr2": "--lr2",
+    "micro_batch": "--micro-batch", "grad_accum": "--grad-accum", "eval_batch": "--eval-batch",
+    "loss": "--loss", "seed": "--seed", "max_len": "--max-len", "head_max_len": "--head-max-len",
+}
+_LAYA_SINGLE_STAGE_ONLY = ("epochs", "encoder_lr", "head_lr", "eval_data")
+
+
+def _laya_train_command(train: Mapping[str, object], python: str) -> list[str]:
+    """finetune_laya, or finetune_laya_stages (train.data is stage 1) when train.stage2_data is set."""
+    _require_keys("laya", train)
+    if train.get("stage2_data") is None:
+        return [python, *_tool("finetune_laya"), "--data", str(train["data"]), "--base", str(train["base"]),
+                "--out", str(train["out"]), *_forward(train, _LAYA_TRAIN_FLAGS)]
+    unsupported = [key for key in _LAYA_SINGLE_STAGE_ONLY if train.get(key) is not None]
+    if unsupported:
+        raise ValueError(f"laya two-stage training (train.stage2_data) does not take train.{', train.'.join(unsupported)}; "
+                         "use epochs1, epochs2, lr1 and lr2")
+    return [python, *_tool("finetune_laya_stages"), "--stage-data", str(train["data"]),
+            "--stage2-data", str(train["stage2_data"]), "--base", str(train["base"]), "--out", str(train["out"]),
+            *_forward(train, _LAYA_STAGES_FLAGS)]
+
+
+_CRIVO_TRAIN_FLAGS = {
+    "eval_data": "--eval-data", "device": "--device", "epochs": "--epochs", "batch_size": "--batch-size",
+    "lr": "--lr", "seed": "--seed",
+}
+
+
 def _crivo_train_command(train: Mapping[str, object], python: str) -> list[str]:
-    del python  # the recipe's own command names its interpreter
+    """An explicit train.command wins (its own interpreter); otherwise the bundled finetune_crivo."""
     command = train.get("command")
-    if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
-        raise ValueError("crivo has no bundled trainer: set train.command to a non-empty list of strings")
-    return list(command)
+    if command is not None:
+        if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
+            raise ValueError("train.command must be a non-empty list of strings")
+        return list(command)
+    _require_keys("crivo", train, " (or set train.command to your own trainer)")
+    return [python, *_tool("finetune_crivo"), "--data", str(train["data"]), "--base", str(train["base"]),
+            "--out", str(train["out"]), *_forward(train, _CRIVO_TRAIN_FLAGS)]
 
 
 def _laya_onnx_command(checkpoint: Path, out: Path, options: Mapping[str, object], python: str) -> list[str]:
@@ -101,7 +145,8 @@ register_model_adapter(ModelAdapter(
     name="laya",
     backends=("laya", "laya-onnx"),
     artifact_layouts={
-        "laya-onnx": ("model.onnx", "model.onnx.data", "rl_agent_config.json", "tokenizer/tokenizer.json"),
+        "laya-onnx": ("model.onnx", "model.onnx.data", "rl_agent_config.json", "tokenizer/tokenizer.json",
+                      "tokenizer/tokenizer_config.json"),
     },
     rows_command=_rows_command("export_laya_training"),
     train_command=_laya_train_command,
@@ -121,15 +166,24 @@ register_model_adapter(ModelAdapter(
 
 def _load_plugins() -> None:
     """Import the modules named in MUSDK_MODELS and load the "musdk.models" entry points;
-    each registers its adapter with register_model_adapter. A loaded entry point that is callable is called."""
+    each registers its adapter with register_model_adapter. A loaded entry point that is callable is called.
+    A plugin that fails raises a RuntimeError naming where it came from."""
     for module in filter(None, (name.strip() for name in os.environ.get("MUSDK_MODELS", "").split(","))):
-        importlib.import_module(module)
+        try:
+            importlib.import_module(module)
+        except Exception as error:
+            raise RuntimeError(f"model plugin from MUSDK_MODELS failed to load: module {module!r}: "
+                               f"{type(error).__name__}: {error}") from error
     from importlib.metadata import entry_points
 
     for plugin in entry_points(group="musdk.models"):
-        loaded = plugin.load()
-        if callable(loaded):
-            loaded()
+        try:
+            loaded = plugin.load()
+            if callable(loaded):
+                loaded()
+        except Exception as error:
+            raise RuntimeError(f"model plugin from the 'musdk.models' entry point {plugin.name!r} failed to load: "
+                               f"module {plugin.value!r}: {type(error).__name__}: {error}") from error
 
 
 _load_plugins()

@@ -3,8 +3,9 @@
 A report either contains a records list (with id, task_success, wrong_actions and outcome) or a
 splits object mapping split names to such reports. --split names a top-level records report when it
 has no split field. Strict mode requires an accuracy win; compression mode allows a configured
-accuracy drop when a disk, latency or memory metric improves. Exits non-zero and prints FAIL reasons
-when any gate fails.
+accuracy drop when a disk, latency or memory metric improves (musdk eval does not write those
+metrics, so add them to both reports). A dev split is reported but never blocks the gate when a
+validation or stress split is present. Exits non-zero and prints FAIL reasons when any gate fails.
 """
 
 from __future__ import annotations
@@ -201,7 +202,8 @@ def _compare_split(split_name: str, kind: str, champion_split: Mapping[str, obje
                    candidate_split: Mapping[str, object], champion_top: Mapping[str, object],
                    candidate_top: Mapping[str, object], failures: list[str],
                    details: list[str], wins: list[str], *, accuracy_drop_limit: int,
-                   improvements: list[str]) -> None:
+                   improvements: list[str], compression: bool = False) -> bool:
+    """Compare one split; return False when the record ids differ and nothing could be compared."""
     champion_records = _validated_records(champion_split, split_name)
     candidate_records = _validated_records(candidate_split, f"candidate:{split_name}")
     if set(champion_records) != set(candidate_records):
@@ -210,7 +212,7 @@ def _compare_split(split_name: str, kind: str, champion_split: Mapping[str, obje
         failures.append(
             f"split {split_name!r}: record ids differ (candidate missing {missing[:5]}, extra {extra[:5]})"
         )
-        return
+        return False
     champion_successes = sum(bool(record["task_success"]) for record in champion_records.values())
     candidate_successes = sum(bool(record["task_success"]) for record in candidate_records.values())
     total = len(champion_records)
@@ -245,7 +247,11 @@ def _compare_split(split_name: str, kind: str, champion_split: Mapping[str, obje
         if champion_floor is None or candidate_floor is None:
             failures.append(f"split {split_name!r}: category {category!r} missing on one side")
             continue
-        if candidate_floor + 1e-12 < champion_floor:
+        group_size = sum(record["category"] == category for record in champion_records.values())
+        # compression mode spends its bounded accuracy drop on complete_single task success only;
+        # decline and ask floors are safety floors and never move
+        allowed = accuracy_drop_limit / group_size if compression and category == "complete_single" else 0.0
+        if candidate_floor + allowed + 1e-12 < champion_floor:
             failures.append(
                 f"split {split_name!r}: category {category!r} floor dropped from "
                 f"{champion_floor:.1%} to {candidate_floor:.1%}"
@@ -274,6 +280,7 @@ def _compare_split(split_name: str, kind: str, champion_split: Mapping[str, obje
             _metric(candidate_split, candidate_top, key), tolerance=0.0,
             budget_factor=None, require_not_increase=True, failures=failures, details=details,
             improvements=improvements)
+    return True
 
 
 def evaluate_gate(champion: Mapping[str, object], candidate: Mapping[str, object],
@@ -308,22 +315,34 @@ def evaluate_gate(champion: Mapping[str, object], candidate: Mapping[str, object
     for name in sorted(set(candidate_splits) - set(champion_splits)):
         failures.append(f"split {name!r} is missing from champion")
 
+    if "splits" not in candidate and "split" not in candidate and "records" in candidate:
+        details.append(f"candidate report has no split field, counted as {default_split!r}")
+    details.append(f"mode: {resolved_mode} (task success drop limit {drop_limit} per primary split)")
     common_names = sorted(set(champion_splits) & set(candidate_splits))
+    primary_names = [name for name in common_names if _split_kind(name) in ("validation", "stress")]
     evaluated_primary = False
     for name in common_names:
         kind = _split_kind(name)
-        if kind in ("validation", "stress"):
-            evaluated_primary = True
+        gated = kind != "old_dev" or not primary_names
+        split_failures: list[str] = []
         try:
-            _compare_split(
+            compared = _compare_split(
                 name, kind, champion_splits[name], candidate_splits[name], champion, candidate,
-                failures, details, wins, accuracy_drop_limit=drop_limit,
-                improvements=improvements)
+                split_failures, details, wins, accuracy_drop_limit=drop_limit,
+                improvements=improvements, compression=resolved_mode == "compression")
         except ValueError as error:
-            failures.append(str(error))
+            split_failures.append(str(error))
+            compared = False
+        if gated:
+            failures.extend(split_failures)
+        else:
+            details.extend(f"dev split reported, not gated: {reason}" for reason in split_failures)
+        if compared and kind in ("validation", "stress"):
+            evaluated_primary = True
 
     if not evaluated_primary:
-        failures.append("no primary split (validation or stress) present in both reports")
+        if not primary_names:
+            failures.append("no primary split (validation or stress) present in both reports")
     else:
         if resolved_mode == "strict" and not wins:
             failures.append(
@@ -333,7 +352,9 @@ def evaluate_gate(champion: Mapping[str, object], candidate: Mapping[str, object
             unique_improvements = list(dict.fromkeys(improvements))
             if not unique_improvements:
                 failures.append(
-                    "compression mode requires a real improvement in a disk, latency or memory metric"
+                    "compression mode requires a real improvement in a disk, latency or memory "
+                    "metric (for example disk_mb, latency_ms or peak_rss_mb) present in both "
+                    "reports; musdk eval reports do not carry them, so add them to both reports"
                 )
             else:
                 details.append("compression improvement: " + ", ".join(unique_improvements))

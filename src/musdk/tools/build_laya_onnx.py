@@ -17,15 +17,55 @@ import sys
 import tempfile
 from pathlib import Path
 
-import onnx
-
 HERE = Path(__file__).resolve().parent / "laya_onnx"
+INSTALL_HINT = "install the build extra first: pip install 'musdk-ai[onnx]'"
+REQUIRED = ("model.safetensors", "rl_agent_config.json", "encoder", "tokenizer")
+ARTIFACT_FILES = ("model.onnx", "model.onnx.data")
+
+
+def check_checkpoint(checkpoint: Path) -> None:
+    """Raise FileNotFoundError naming every file or folder a Laya checkpoint is missing."""
+    missing = [name for name in REQUIRED
+               if not ((checkpoint / name).is_dir() if name in ("encoder", "tokenizer")
+                       else (checkpoint / name).is_file())]
+    if missing:
+        raise FileNotFoundError(f"checkpoint {checkpoint} is missing: {', '.join(missing)}")
+
+
+def link_or_copy(source: Path, destination: Path) -> None:
+    """Symlink the (large) weights, falling back to a copy where symlinks are not allowed."""
+    try:
+        destination.symlink_to(source)
+    except OSError:
+        shutil.copy2(source, destination)
+
+
+def save_artifact(model: object, out_dir: Path) -> None:
+    """Write model.onnx and its one external data file into out_dir, replacing any earlier build.
+
+    onnx.save_model appends to an existing model.onnx.data, so the graph is saved into a clean
+    staging directory first and only the two artifact files are replaced in out_dir.
+    """
+    import onnx
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="onnx-stage-", dir=out_dir) as staging:
+        stage = Path(staging)
+        onnx.save_model(model, str(stage / "model.onnx"), save_as_external_data=True,
+                        all_tensors_to_one_file=True, location="model.onnx.data", size_threshold=0,
+                        convert_attribute=False)
+        for name in ARTIFACT_FILES:
+            (out_dir / name).unlink(missing_ok=True)
+            shutil.move(str(stage / name), str(out_dir / name))
 
 
 def build(checkpoint: Path, out_dir: Path, keep_work: bool = False) -> None:
     checkpoint = checkpoint.resolve()
-    if not (checkpoint / "model.safetensors").is_file():
-        raise FileNotFoundError(f"missing checkpoint weights under {checkpoint}")
+    check_checkpoint(checkpoint)
+    try:
+        import onnx
+    except ImportError as error:
+        raise ImportError(f"{error.name or 'onnx'} is not installed; {INSTALL_HINT}") from error
     work = Path(tempfile.mkdtemp(prefix="laya-onnx-build-"))
     try:
         source = work / "source"
@@ -34,7 +74,7 @@ def build(checkpoint: Path, out_dir: Path, keep_work: bool = False) -> None:
         shutil.copy2(checkpoint / "rl_agent_config.json", source / "rl_agent_config.json")
         shutil.copytree(checkpoint / "encoder", source / "encoder")
         shutil.copytree(checkpoint / "tokenizer", source / "tokenizer")
-        (work / "model.safetensors").symlink_to(checkpoint / "model.safetensors")
+        link_or_copy(checkpoint / "model.safetensors", work / "model.safetensors")
         shutil.copy2(HERE / "export_onnx.py", work / "export_onnx.py")
         shutil.copy2(HERE / "quantize_weights.py", work / "quantize_weights.py")
         shutil.copy2(HERE / "verify_weights.py", work / "verify_weights.py")
@@ -45,11 +85,7 @@ def build(checkpoint: Path, out_dir: Path, keep_work: bool = False) -> None:
         if not quantized.is_file():
             raise FileNotFoundError(f"quantizer did not write {quantized}")
         out_dir = out_dir.resolve()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        model = onnx.load(str(quantized))
-        onnx.save_model(model, str(out_dir / "model.onnx"), save_as_external_data=True,
-                        all_tensors_to_one_file=True, location="model.onnx.data", size_threshold=0,
-                        convert_attribute=False)
+        save_artifact(onnx.load(str(quantized)), out_dir)
         shutil.copy2(checkpoint / "rl_agent_config.json", out_dir / "rl_agent_config.json")
         target_tokenizer = out_dir / "tokenizer"
         if target_tokenizer.exists():
@@ -70,7 +106,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, type=Path, help="artifact output directory")
     parser.add_argument("--keep-work", action="store_true", help="keep the temporary fp32 ONNX build")
     args = parser.parse_args(argv)
-    build(args.checkpoint, args.out, args.keep_work)
+    try:
+        build(args.checkpoint, args.out, args.keep_work)
+    except (ImportError, OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 

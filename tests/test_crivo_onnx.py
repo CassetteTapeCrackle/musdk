@@ -83,3 +83,38 @@ def test_registry_advertises_crivo_onnx_and_requires_path():
     assert "crivo-onnx" in BACKEND_NAMES
     with pytest.raises(ValueError, match="requires a path"):
         build_backend("crivo-onnx")
+
+
+def test_extreme_logits_never_return_exact_zero_probabilities():
+    backend, _ = backend_with_fake([0.0, 200.0])
+    decision = backend._choice({"request": "x"}, "Which?", ["a", "b"], "choice")
+    assert min(decision.probs) > 0.0
+    assert sum(decision.probs) == pytest.approx(1.0)
+    noul = backend._choice({"request": "x"}, "Can it?", ["no", "yes"], "noul")
+    assert min(noul.probs) > 0.0
+    assert sum(noul.probs) == pytest.approx(1.0)
+
+
+def test_encode_question_over_limit_raises_descriptive_error():
+    with pytest.raises(ValueError, match="above the model limit of 20 tokens"):
+        encode_question(FakeTok(), {"request": "x" * 50}, "Which?", ["a", "b"], "choice", max_length=20)
+
+
+def test_backend_limit_is_min_of_max_length_and_max_position_embeddings(tmp_path, monkeypatch):
+    import musdk.backends.crivo_onnx as module
+
+    (tmp_path / "model.onnx").write_bytes(b"")
+    (tmp_path / "config.json").write_text('{"max_position_embeddings": 7999}')
+    monkeypatch.setattr(module, "_Tok", lambda *args: FakeTok())
+    monkeypatch.setattr(module.ort, "InferenceSession", lambda *args, **kwargs: object())
+    assert CrivoOnnxBackend(tmp_path).max_length == 7999
+    assert CrivoOnnxBackend(tmp_path, max_length=512).max_length == 512
+    (tmp_path / "config.json").write_text("{}")
+    assert CrivoOnnxBackend(tmp_path).max_length == module.MAX_LENGTH
+
+
+def test_backend_rejects_state_beyond_position_limit():
+    backend, _ = backend_with_fake([0.0, 0.0])
+    backend.max_length = 40
+    with pytest.raises(ValueError, match="above the model limit of 40"):
+        backend._choice({"request": "x" * 100}, "Which?", ["a", "b"], "choice")

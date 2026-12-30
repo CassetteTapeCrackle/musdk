@@ -3,12 +3,13 @@
 The model directory holds the Laya configuration and tokenizer, an ONNX graph (`model.onnx`), and
 its external weight file (`model.onnx.data`) when present. The ONNX export and weight-only
 MatMulNBits quantization follow github.com/gqgs/laya-onnx (Apache-2.0); the prompt layout and
-temperature decoding mirror laya 0.7.0.
+temperature decoding mirror laya 0.7.x.
 """
 
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -64,9 +65,63 @@ def render_options(q: dict[str, object]) -> list[str]:
             "true: " + (crit.get("true") or "yes, the statement holds")]
 
 
+QUESTION_RESERVE = 48  # head tokens kept for the question text before options are shrunk
+PROTECTED_STATE_KEYS = ("app", "request", "done_so_far")
+
+
+def _shrink_options(opt_ids: list[list[int]], budget: int) -> list[list[int]]:
+    """Cut the longest options first so the total fits budget, keeping each option marker."""
+    floor = len(opt_ids)  # one marker token per option
+    budget = max(budget, floor)
+    low, high = 1, max(len(o) for o in opt_ids)
+    while low < high:  # largest per-option cap whose total still fits the budget
+        mid = (low + high + 1) // 2
+        if sum(min(len(o), mid) for o in opt_ids) <= budget:
+            low = mid
+        else:
+            high = mid - 1
+    return [o[:low] for o in opt_ids]
+
+
+def _state_ids(tok: _Tok, state: object, room: int) -> list[int]:
+    """State tokens within room tokens; a dict with done_so_far keeps app, request and done_so_far."""
+    mask_tok = tok.mask_token
+    text = json.dumps(state, ensure_ascii=False).replace(mask_tok, " ")
+    ids = tok(text, add_special_tokens=False)["input_ids"]
+    if len(ids) <= room:
+        return ids
+    kept = ids[:room]
+    if isinstance(state, dict) and "done_so_far" in state:
+        keys = list(state)
+        pieces = []
+        for index, key in enumerate(keys):
+            body = f"{json.dumps(key, ensure_ascii=False)}: {json.dumps(state[key], ensure_ascii=False)}"
+            lead = "{" if index == 0 else ", "
+            tail = "}" if index == len(keys) - 1 else ""
+            piece = (lead + body + tail).replace(mask_tok, " ")
+            pieces.append(tok(piece, add_special_tokens=False)["input_ids"])
+        protected = [key in PROTECTED_STATE_KEYS for key in keys]
+        left = max(0, room - sum(len(p) for p, keep in zip(pieces, protected, strict=True) if keep))
+        kept = []
+        for piece, keep in zip(pieces, protected, strict=True):
+            take = len(piece) if keep else min(len(piece), left)
+            left -= 0 if keep else take
+            kept.extend(piece[:take])
+        kept = kept[:room]
+    warnings.warn(
+        f"laya state truncated from {len(ids)} to {len(kept)} tokens to fit the context budget;"
+        " the model sees only part of the state", stacklevel=3)
+    return kept
+
+
 def build_sequence(tok: _Tok, state: object, q: dict[str, object],
                    max_len: int, head_max_len: int) -> tuple[list[int], list[int]]:
-    """Build the Laya prompt and return token ids plus option marker positions."""
+    """Build the Laya prompt and return token ids plus option marker positions.
+
+    The question keeps at least QUESTION_RESERVE head tokens: long option lists shrink their own
+    text first. A state dict that carries done_so_far keeps app, request and done_so_far whole and
+    truncates only the rest (app_state). Any truncation emits a UserWarning.
+    """
     mask_tok = tok.mask_token
     opts = render_options(q)
     ins = str(q["ins"]).replace(mask_tok, " ")
@@ -75,12 +130,18 @@ def build_sequence(tok: _Tok, state: object, q: dict[str, object],
     for option in opts:
         text = " " + option.replace(mask_tok, " ")
         opt_ids.append([tok.mask_token_id] + tok(text, add_special_tokens=False)["input_ids"][:48])
-    opt_budget = head_max_len - sum(len(o) for o in opt_ids)
-    if opt_budget < 16:  # too many or too long options: shrink every option text evenly
-        per = max(4, (head_max_len - 16) // max(1, len(opt_ids)))
-        opt_ids = [o[:per] for o in opt_ids]
-        opt_budget = head_max_len - sum(len(o) for o in opt_ids)
-    head_ids = head_ids[:max(8, opt_budget)]
+    reserve = min(len(head_ids), QUESTION_RESERVE)
+    if sum(len(o) for o in opt_ids) > head_max_len - reserve:
+        shrunk = _shrink_options(opt_ids, head_max_len - reserve)
+        warnings.warn(
+            f"laya option texts shrunk to fit the {head_max_len}-token head budget "
+            f"({len(opt_ids)} options); distinct options may look alike", stacklevel=2)
+        opt_ids = shrunk
+    head_budget = max(8, head_max_len - sum(len(o) for o in opt_ids))
+    if len(head_ids) > head_budget:
+        warnings.warn(f"laya question text truncated from {len(head_ids)} to {head_budget} tokens",
+                      stacklevel=2)
+    head_ids = head_ids[:head_budget]
     ids = [tok.cls_token_id] + head_ids + [tok.sep_token_id]
     markers = []
     for o in opt_ids:
@@ -88,9 +149,7 @@ def build_sequence(tok: _Tok, state: object, q: dict[str, object],
         ids.extend(o)
     ids.append(tok.sep_token_id)
     room = max(0, max_len - len(ids) - 1)
-    state_text = json.dumps(state, ensure_ascii=False).replace(mask_tok, " ")
-    state_ids = tok(state_text, add_special_tokens=False)["input_ids"]
-    ids = ids + state_ids[:room] + [tok.sep_token_id]
+    ids = ids + _state_ids(tok, state, room) + [tok.sep_token_id]
     return ids[:max_len], [m for m in markers if m < max_len]
 
 

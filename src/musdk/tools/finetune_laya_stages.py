@@ -37,6 +37,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from musdk.eval.folds import ensure_not_heldout
+
 FINETUNE_MODULE = "musdk.tools.finetune_laya"
 # Matches the default head/encoder learning rate ratio in finetune_laya.py (1e-4 / 2.5e-5).
 HEAD_LR_MULTIPLIER = 4.0
@@ -146,8 +148,8 @@ def stage_command(stage: StagePlan, settings: CommonSettings) -> list[str]:
         "--out", str(stage.out),
         "--device", settings.device,
         "--epochs", str(stage.epochs),
-        "--encoder-lr", f"{stage.encoder_lr:g}",
-        "--head-lr", f"{stage.head_lr:g}",
+        "--encoder-lr", repr(stage.encoder_lr),
+        "--head-lr", repr(stage.head_lr),
         "--micro-batch", str(settings.micro_batch),
         "--grad-accum", str(settings.grad_accum),
         "--eval-batch", str(settings.eval_batch),
@@ -185,12 +187,6 @@ def plan_report(
     }
 
 
-def _reject_heldout_paths(paths: list[Path], parser: argparse.ArgumentParser) -> None:
-    for path in paths:
-        if "heldout" in path.parts:
-            parser.error(f"refusing to use heldout path {path}")
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run two-stage Laya fine-tuning.")
     parser.add_argument("--stage-data", type=Path, required=True, help="stage 1 Laya JSONL rows")
@@ -213,9 +209,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
-    _reject_heldout_paths(
-        [args.stage_data, args.stage2_data, args.base, args.out], parser
-    )
+    try:
+        for path in (args.stage_data, args.stage2_data, args.base, args.out):
+            ensure_not_heldout(path)
+    except ValueError as error:
+        parser.error(str(error))
     if args.epochs1 < 1 or args.epochs2 < 1:
         parser.error("--epochs1 and --epochs2 must be at least 1")
     if args.lr1 <= 0 or args.lr2 <= 0:

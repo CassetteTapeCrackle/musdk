@@ -392,3 +392,77 @@ def test_cli_max_accuracy_drop_enables_compression_limit(tmp_path, promotion_gat
     assert promotion_gate.main(base_args) == 1
     assert promotion_gate.main([*base_args, "--max-accuracy-drop", "2"]) == 0
     assert promotion_gate.main([*base_args, "--max-accuracy-drop", "1"]) == 1
+
+
+def _split_report(records: list[dict[str, object]], **metrics: object) -> dict[str, object]:
+    return {"records": records, **metrics}
+
+
+def test_dev_split_is_reported_not_gated_when_a_primary_split_exists(promotion_gate):
+    regressed = winning_candidate_report()["records"]
+    regressed[0]["wrong_actions"] = 3
+    regressed[1]["outcome"] = "stuck"
+    regressed[1]["task_success"] = False
+    champion = {"splits": {"validation": champion_report(), "dev": champion_report()}}
+    candidate = {"splits": {"validation": winning_candidate_report(), "dev": {"records": regressed}}}
+
+    result = promotion_gate.evaluate_gate(champion, candidate)
+
+    assert result.passed, result.failures
+    assert any(detail.startswith("dev split reported, not gated") and "wrong actions" in detail
+               for detail in result.details)
+
+
+def test_dev_split_alone_still_fails_for_lack_of_a_primary_split(promotion_gate):
+    result = promotion_gate.evaluate_gate(
+        {"records": champion_report()["records"], "split": "dev"},
+        {"records": winning_candidate_report()["records"], "split": "dev"})
+
+    assert not result.passed
+    assert any("no primary split" in failure for failure in result.failures)
+
+
+def test_primary_id_mismatch_does_not_add_a_no_improvement_line(promotion_gate):
+    candidate = winning_candidate_report()
+    candidate["records"][0]["id"] = "other"
+
+    result = promotion_gate.evaluate_gate(champion_report(), candidate)
+
+    assert not result.passed
+    assert any("record ids differ" in failure for failure in result.failures)
+    assert not any("improves by at least" in failure for failure in result.failures)
+
+
+def test_compression_exact_bounded_drop_does_not_trip_complete_single_floor(promotion_gate):
+    def records(successes: int) -> list[dict[str, object]]:
+        return [{"id": f"c{index}", "category": "complete_single", "task_success": index < successes,
+                 "outcome": "done", "wrong_actions": 0} for index in range(10)]
+
+    champion = {"records": records(10), "disk_mb": 10.0}
+    candidate = {"records": records(8), "disk_mb": 8.0}
+
+    at_limit = promotion_gate.evaluate_gate(champion, candidate, max_accuracy_drop=2)
+    over_limit = promotion_gate.evaluate_gate(champion, candidate, max_accuracy_drop=1)
+    strict = promotion_gate.evaluate_gate(champion, candidate, mode="strict")
+
+    assert at_limit.passed, at_limit.failures
+    assert not over_limit.passed
+    assert any("accuracy dropped by 2" in failure for failure in over_limit.failures)
+    assert any("complete_single" in failure and "floor dropped" in failure for failure in strict.failures)
+
+
+def test_compression_without_metrics_explains_what_is_needed(promotion_gate):
+    result = promotion_gate.evaluate_gate(
+        champion_report(), winning_candidate_report(), mode="compression")
+
+    assert not result.passed
+    assert any("disk_mb" in failure and "add them to both reports" in failure
+               for failure in result.failures)
+
+
+def test_details_record_mode_and_defaulted_split(promotion_gate):
+    result = promotion_gate.evaluate_gate(
+        champion_report(), winning_candidate_report(), max_accuracy_drop=2)
+
+    assert any(detail.startswith("mode: compression") for detail in result.details)
+    assert any("no split field, counted as 'validation'" in detail for detail in result.details)
