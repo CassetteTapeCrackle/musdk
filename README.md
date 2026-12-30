@@ -36,15 +36,22 @@ Fine-tuning a Laya or Crivo model needs `[train]` and a base model from Hugging 
     musdk doctor                       # Python, which optional packages import, bundled resources
     musdk resources                    # where the bundled datasets, configs and examples live
 
-    DATA="$(musdk resources data)"
-    musdk check --app todo --file "$DATA/todo/dev/requests.json" --lexical
-    musdk eval  --app table --file "$DATA/table/requests.json" --backend lexical
+    musdk check --lexical              # the to-do app's bundled dev and stress sets
+    musdk eval  table --backend lexical
     musdk serve --lexical              # local chat demo, needs the demo extra
+    musdk serve table                  # another app: pass its name
+    musdk ui                           # desktop demo window, or: musdk ui table --browser
+    musdk pipeline todo-smoke          # a bundled recipe by name
 
 `check` validates a labelled dataset against the app contract and replays it with a perfect oracle.
 `eval` runs a decision backend on it. The lexical backend is a word-overlap baseline that needs no
-model, so everything above except `serve` runs on a fresh install. `doctor` exits 1 if a bundled
-resource or checked model is broken, and lists optional packages as `yes` or `no`.
+model, so everything above except `serve` and `ui` runs on a fresh install. `doctor` exits 1 if a
+bundled resource or checked model is broken, and lists optional packages as `yes` or `no`.
+
+Commands default to the `todo` app and take the app as a positional name (`musdk eval table`) or as
+`--app table`. `--file` takes a path or a bundled split name (`dev`, `stress`), and `--model` takes a
+manifest alias (`laya`, `laya-v2`, `crivo-base`). The explicit forms still work:
+`musdk check --app todo --file "$(musdk resources data)/todo/dev/requests.json"`.
 
 ## Commands
 
@@ -91,7 +98,8 @@ and read-only questions need a `query_hook` you write.
 
 Model artifacts are not part of the wheel. `musdk models list` shows what the manifest knows,
 `musdk models fetch NAME` installs one into your user cache after verifying its checksums, and
-`musdk doctor --model NAME --verify` checks it again. Four models are published:
+`musdk doctor --model NAME --verify` checks it again. `NAME` is the full name or a short alias, for
+example `musdk models fetch laya-v2` or `musdk models fetch crivo-base`. Four models are published:
 
 - **General base starters (`v0.1.0a2`):** `laya-base-onnx-int8` (Apache-2.0) and
   `crivo-68m-base-onnx-int8` (CC-BY-NC-4.0), un-fine-tuned ONNX starters for trying Tier 1 or

@@ -15,6 +15,12 @@ DATA="$(musdk resources data)"
 EXAMPLES="$(musdk resources examples)"
 ```
 
+Most commands take shortcuts, so the zero-flag forms need neither variable: `musdk check`, `musdk eval
+table --backend lexical`, `musdk serve`, `musdk ui table --browser`, `musdk pipeline todo-smoke`. The
+app is an optional positional name that defaults to `todo` (`--app` still works), `--file` accepts a
+split name such as `dev` or `stress`, and `--model` accepts a manifest alias such as `laya-v2`. The
+full paths shown in this guide keep working.
+
 Relative paths in a recipe resolve from the directory you run `musdk` in. Each subcommand is a thin
 wrapper over a module listed in the command reference below.
 
@@ -175,8 +181,8 @@ Pick the cheapest tier that meets the gate.
    the ONNX artifact. This is the path the to-do example models took (section 7 lists them).
 
 For tier 1 and tier 2 on a new app, fetch a general base ONNX starter (`laya-base-onnx-int8` or
-`crivo-68m-base-onnx-int8`, published on `v0.1.0a2`) with `musdk models fetch` and fit calibration on
-your dev set. The two `v0.1.0a1` ONNX artifacts (`laya-v2-pruned2-onnx-int8` and
+`crivo-68m-base-onnx-int8`, published on `v0.1.0a2`) with `musdk models fetch crivo-base` or `laya-base` and fit
+calibration on your dev set. The two `v0.1.0a1` ONNX artifacts (`laya-v2-pruned2-onnx-int8` and
 `crivo-68m-v2-onnx-int8`) are example fine-tunes for the `todo` app only. For tier 3, download a
 base PyTorch checkpoint from Hugging Face and install the `train` extra (section 4.1).
 
@@ -238,8 +244,9 @@ machine-readable report. `--out PATH` writes it to a file.
 | `musdk known-cases --app A --file F [--file F2] --out F.json` | `tools.build_known_cases` | Build the app's known-case store from labelled datasets: each completed request becomes a request to calls entry |
 | `musdk build-onnx --family NAME --checkpoint C --out D [--dry-run]` | the model adapter's ONNX build tool (`tools.build_laya_onnx`, `tools.build_crivo_onnx`) | Build the int8 artifact, then write `checksums.json`; `NAME` is any registered model adapter |
 | `musdk gate --champion F --candidate F [--mode strict\|compression]` | `tools.promotion_gate` | Compare two eval reports; exit 1 on FAIL |
-| `musdk serve [web flags]` | `runtime.web` | Local chat demo; `musdk serve --help` lists the flags |
-| `musdk pipeline --recipe F [--only S,S] [--skip S] [--dry-run]` | `musdk/pipeline` | Run the recipe stages in order and write provenance |
+| `musdk serve [APP] [web flags]` | `runtime.web` | Local chat demo; `musdk serve --help` lists the flags |
+| `musdk ui [APP] [--browser] [--model M]` | `ui/app.py` | Desktop demo window (needs a checkout and the `desktop` extra), or a browser tab with `--browser`; `--model` takes `crivo`, `laya`, `lexical` or a manifest alias |
+| `musdk pipeline [RECIPE] [--recipe F] [--only S,S] [--skip S] [--dry-run]` | `musdk/pipeline` | Run the recipe stages in order and write provenance |
 
 The agent flags shared by `eval` and `serve` are `--calibration`, `--reasoning`, `--known-cases`,
 `--search`, `--search-depth`, `--search-width` and `--fuzzy-known-cases`. `musdk eval --help` lists
@@ -403,9 +410,10 @@ A runnable recipe with no model is bundled (`musdk resources recipes`). Its data
 expand to the installed directories:
 
 ```sh
-musdk pipeline --recipe "$(musdk resources recipes)/todo-smoke.json" --dry-run
-musdk pipeline --recipe "$(musdk resources recipes)/todo-smoke.json"
-musdk pipeline --recipe "$(musdk resources recipes)/todo-smoke.json" --only check,eval
+musdk pipeline todo-smoke --dry-run
+musdk pipeline todo-smoke
+musdk pipeline todo-smoke --only check,eval
+musdk pipeline --recipe "$(musdk resources recipes)/todo-smoke.json"   # the explicit form
 ```
 
 The run writes `<workdir>/provenance.json`:

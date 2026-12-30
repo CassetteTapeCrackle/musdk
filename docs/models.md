@@ -39,6 +39,21 @@ is not in the manifest, so you point `--model` at the folder yourself.
     musdk models path NAME                   # the installed directory
     musdk doctor --model NAME --verify       # layout and checksums of an installed model
 
+`NAME` is the full manifest name or a short alias:
+
+| Alias | Model |
+| --- | --- |
+| `laya-v2`, `laya-todo` | `laya-v2-pruned2-onnx-int8` |
+| `crivo-v2`, `crivo-todo` | `crivo-68m-v2-onnx-int8` |
+| `laya-base` | `laya-base-onnx-int8` |
+| `crivo-base` | `crivo-68m-base-onnx-int8` |
+| `laya`, `crivo` | the model fitted for the app (`--app`, default `todo`), else the base starter |
+
+`musdk models list` prints the alias of each model. `musdk eval --model laya`, `musdk serve --model laya`
+and `musdk ui --model laya` pick the same way and apply the model's bundled calibration. `musdk ui table`
+therefore offers the base starters, and `musdk ui` (to-do) offers the `v2` fine-tunes. Full names and
+explicit `--backend`, `--model PATH` and `--calibration` flags still work.
+
 The cache is `~/.cache/musdk/models/<name>`. Set `MUSDK_CACHE_DIR` to move it (`models/` is added
 under it).
 
