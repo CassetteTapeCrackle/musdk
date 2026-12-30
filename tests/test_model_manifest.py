@@ -305,8 +305,9 @@ def test_resolve_model_spec_auto_wires_backend_calibration_and_warnings(cache, t
     assert (local.backend, local.model_path, local.entry) == ("laya-onnx", "laya", None)
     with pytest.raises(ValueError, match="--backend"):
         manifest.resolve_model_spec("laya", None, "todo")
+    (tmp_path / "laya").rmdir()
 
-    resolved = manifest.resolve_model_spec("laya-v2", None, "todo")
+    resolved = manifest.resolve_model_spec("laya", None, "todo")
     assert resolved.backend == "laya-onnx"
     assert resolved.model_path == str(manifest.model_dir("laya-v2-pruned2-onnx-int8"))
     assert resolved.calibration == configs / "laya-v2.json"
@@ -332,5 +333,7 @@ def test_resolve_model_spec_auto_wires_backend_calibration_and_warnings(cache, t
 
 
 def test_resolve_model_spec_names_the_fetch_command_for_an_uninstalled_model(cache):
-    with pytest.raises(manifest.ModelFetchError, match="musdk models fetch laya-v2"):
+    with pytest.raises(manifest.ModelFetchError, match=r"musdk models fetch laya-v2$"):
         manifest.resolve_model_spec("laya-v2", None, "todo")
+    with pytest.raises(manifest.ModelFetchError, match=r"musdk models fetch crivo-v2$"):
+        manifest.resolve_model_spec("crivo", None, "todo")

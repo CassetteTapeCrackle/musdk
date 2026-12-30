@@ -129,7 +129,9 @@ def resolve_entry(name: str, app: str | None = None, *, prefer_installed: bool =
         return None
     if app is None:
         if len(family) > 1:
-            raise ModelFetchError(f"{name!r} names several models; choose one of {', '.join(map(short_alias, family))}")
+            raise ModelFetchError(
+                f"{name!r} names several models; choose one of {', '.join(map(short_alias, family))} or pass --app"
+            )
         return family[0]
     ordered = [e for e in family if e.app == app] + [e for e in family if e.app is None]
     if not ordered:
@@ -143,7 +145,7 @@ def default_installed_model(app: str, *, cache_dir: Path | None = None) -> Model
     """The first installed model fitted for app, else the first installed general one, else None."""
     entries = load_manifest().values()
     installed = [entry for entry in entries if is_installed(entry.name, cache_dir)]
-    return next((e for e in installed if e.app == app), next((e for e in installed if e.app is None), None))
+    return next((e for e in installed if e.app == app), None) or next((e for e in installed if e.app is None), None)
 
 
 @dataclass(frozen=True)
@@ -176,7 +178,7 @@ def resolve_model_spec(
     if backend is not None and backend != entry.backend:
         raise ValueError(f"--backend {backend} conflicts with {entry.name}, which runs on {entry.backend}")
     if require_installed and not is_installed(entry.name):
-        raise ModelFetchError(f"{entry.name} is not installed; run musdk models fetch {entry.name}")
+        raise ModelFetchError(f"{entry.name} is not installed; run musdk models fetch {short_alias(entry)}")
     warnings: list[str] = []
     fitted = entry.app in (None, app)
     if not fitted:
