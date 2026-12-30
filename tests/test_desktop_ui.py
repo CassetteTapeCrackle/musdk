@@ -217,3 +217,77 @@ def test_bridge_exposes_the_controller_methods():
     bridge = ui_app.DesktopBridge(_controller())
     assert all(callable(getattr(bridge, name)) for name in names)
     assert bridge.get_bootstrap()["ok"]
+
+
+def test_poll_telemetry_does_not_block_on_controller_lock():
+    controller = _controller()
+    result = {}
+
+    def poll():
+        result["payload"] = controller.poll_telemetry()
+
+    with controller._lock:
+        thread = __import__("threading").Thread(target=poll)
+        thread.start()
+        thread.join(timeout=1.0)
+        assert not thread.is_alive(), "poll_telemetry blocked on controller lock"
+    assert result["payload"]["ok"] and result["payload"]["telemetry"]["rssMib"] > 0
+
+
+def test_failed_model_switch_keeps_existing_agent_working(monkeypatch):
+    controller = _controller()
+    controller._models["crivo"] = ui_app.ModelInfo(
+        "crivo", "Crivo 68M", "crivo-68m-v2-onnx-int8", "crivo-onnx", 1.0, "CC-BY-NC-4.0", None,
+        True, True, "")
+
+    def broken_backend(name, path=None):
+        raise RuntimeError("corrupt onnx file")
+
+    monkeypatch.setattr(ui_app, "build_backend", broken_backend)
+    failed = controller.switch_model("crivo")
+    assert failed["ok"] is False and "corrupt onnx file" in failed["error"]
+    assert failed["activeModel"] == "lexical"
+    # Existing lexical agent must still work cleanly after the failed switch.
+    reply = controller.send_message("mark buy milk done")
+    assert reply["ok"]
+
+
+def test_ui_server_enforces_host_content_type_and_enable_api():
+    controller = _controller()
+    server, url = ui_app.start_ui_server(UI_DIR, controller, enable_api=True)
+    try:
+        bad_host = urllib.request.Request(url + "api/bootstrap", headers={"Host": "evil.example:80"})
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(bad_host)
+        assert exc.value.code == 403
+
+        plain_post = urllib.request.Request(url + "api/send", data=b'{"message":"hi"}', method="POST",
+                                            headers={"Content-Type": "text/plain"})
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(plain_post)
+        assert exc.value.code == 415
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    server_no_api, url_no_api = ui_app.start_ui_server(UI_DIR, controller, enable_api=False)
+    try:
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(url_no_api + "api/bootstrap")
+        assert exc.value.code == 404
+    finally:
+        server_no_api.shutdown()
+        server_no_api.server_close()
+
+
+def test_pending_includes_risk_and_preserves_zero_target_id():
+    controller = _controller()
+    from musdk.runtime.agent import Call
+
+    controller._session = ui_app.chat.Session(
+        controller._session.state,
+        pending=Call("delete_task", {"task": 0}, 0.5),
+    )
+    pending = controller._pending()
+    assert pending is not None
+    assert pending["risk"] == "delete" and pending["targetId"] == 0

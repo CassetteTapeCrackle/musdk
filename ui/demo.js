@@ -97,7 +97,7 @@ const panelEl = $("stats-panel");
 
 function isPendingDelete(id) {
   const pending = ui.payload && ui.payload.pending;
-  return Boolean(pending && pending.canConfirm && pending.targetId === id);
+  return Boolean(pending && pending.canConfirm && pending.risk === "delete" && pending.targetId === id);
 }
 
 function markRow(row, id, changed) {
@@ -511,6 +511,12 @@ function renderTelemetry(telemetry) {
   $("m-steps").textContent = r ? String(r.stepCount) : "--";
   $("m-questions").textContent = r ? String(r.questionCount) : "--";
   $("m-outcome").textContent = r ? r.outcome : "--";
+  const sess = $("m-session");
+  if (sess) {
+    const reqs = telemetry.requestCount || 0;
+    const qs = telemetry.totalQuestions || 0;
+    sess.textContent = `${reqs} req · ${qs} q`;
+  }
   drawRssChart(telemetry);
   drawLatencyBars(telemetry.recentLatencies || []);
   const traceKey = r ? `${r.at}:${r.request}` : null;

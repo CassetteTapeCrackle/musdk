@@ -16,7 +16,6 @@ import gc
 import importlib.util
 import json
 import os
-import resource
 import subprocess
 import sys
 import threading
@@ -29,6 +28,11 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
+
+try:
+    import resource
+except ImportError:  # Windows has no resource module
+    resource = None  # type: ignore[assignment]
 
 from musdk.backends.registry import build_backend
 from musdk.contract import registry
@@ -61,7 +65,8 @@ def read_process_memory_mib() -> tuple[float, float]:
             current = float(out.strip()) / _KIB_PER_MIB
         except (OSError, ValueError, subprocess.CalledProcessError):
             current = 0.0
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024.0 * 1024.0)  # bytes on macOS
+        if resource is not None:
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024.0 * 1024.0)  # bytes on macOS
     else:
         try:
             for line in Path("/proc/self/status").read_text().splitlines():
@@ -71,7 +76,7 @@ def read_process_memory_mib() -> tuple[float, float]:
                     current, peak = (mib, peak) if key == "VmRSS" else (current, mib)
         except (OSError, ValueError, IndexError):
             pass
-        if peak <= 0.0:
+        if peak <= 0.0 and resource is not None:
             peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / _KIB_PER_MIB  # KiB on Linux
     if current <= 0.0:
         current = peak
@@ -127,6 +132,7 @@ class DesktopController:
         self._session_file = session_file
         self._fixed_today = today
         self._lock = threading.Lock()
+        self._telemetry_lock = threading.Lock()
         self._models = {model.key: model for model in discover_models()}
         if model_key is None:
             model_key = next(key for key in MODEL_ORDER if self._models[key].available)
@@ -139,7 +145,7 @@ class DesktopController:
         self.last_request: dict | None = None
         self.peak_rss_mib = 0.0
         self._model_key = model_key
-        self.model_load_ms = self._load_model(model_key)
+        self._agent, self.model_load_ms = self._build_agent(model_key)
         self._session = load_startup_session(self._app_spec, session_file)
         self._sample(f"load:{model_key}")
 
@@ -196,17 +202,25 @@ class DesktopController:
             if problem:
                 return {"ok": False, "error": problem, "models": self._model_list(),
                         "activeModel": self._model_key}
-            self._model_key = model_key
-            self.model_load_ms = self._load_model(model_key)
+            try:
+                new_agent, load_ms = self._build_agent(model_key)
+            except (OSError, ValueError, RuntimeError, ImportError) as error:
+                return {"ok": False, "error": f"Failed to load {self._models[model_key].label}: {error}",
+                        "models": self._model_list(), "activeModel": self._model_key}
+            self._agent = new_agent
+            with self._telemetry_lock:
+                self._model_key = model_key
+                self.model_load_ms = load_ms
+            gc.collect()
             self._sample(f"load:{model_key}")
             return self._state_payload()
 
     def poll_telemetry(self) -> dict:
-        with self._lock:
-            self._sample(None)
-            return {"ok": True, "telemetry": self._telemetry()}
+        # Uses only _telemetry_lock so live RSS polling keeps ticking during model loads and inference.
+        self._sample(None)
+        return {"ok": True, "telemetry": self._telemetry()}
 
-    # Internals: called with the lock held.
+    # Internals: called with the lock held unless noted.
 
     def _model_problem(self, model_key: str) -> str:
         model = self._models.get(model_key)
@@ -216,11 +230,9 @@ class DesktopController:
             return f"{model.label} is not available on this machine; run: {model.hint}"
         return ""
 
-    def _load_model(self, model_key: str) -> float:
-        """Build the agent for model_key, replacing the old one; return the load time in ms."""
+    def _build_agent(self, model_key: str) -> tuple[Agent | ReasoningAgent, float]:
+        """Build the agent for model_key into a local first; return (agent, load_ms)."""
         model = self._models[model_key]
-        self._agent = None
-        gc.collect()  # let the old model go before the new one loads, so RSS shows the swap
         t0 = time.perf_counter()
         path = str(manifest.model_dir(model.manifest_name)) if model.manifest_name else None
         backend: Backend = build_backend(model.backend, path)
@@ -233,10 +245,8 @@ class DesktopController:
         agent: Agent | ReasoningAgent = Agent(self._app_spec.app, backend, settings)
         if self._reasoning:
             agent = ReasoningAgent(agent, app=self._app_spec.app, split=True)
-        self._agent = agent
         elapsed = (time.perf_counter() - t0) * 1000.0
-        gc.collect()
-        return elapsed
+        return agent, elapsed
 
     def _base_backend(self) -> Backend:
         """The backend the agent asks: its trace holds every decision of a request."""
@@ -276,8 +286,9 @@ class DesktopController:
         request = {"request": label, "outcome": outcome, "latencyMs": elapsed_ms, "stepCount": step_count,
                    "questionCount": len(new_decisions), "model": self._model_key, "trace": trace,
                    "rssMib": sample["rssMib"], "peakMib": sample["peakMib"], "at": sample["t"]}
-        self.request_history.append(request)
-        self.last_request = request
+        with self._telemetry_lock:
+            self.request_history.append(request)
+            self.last_request = request
         self._persist()
         return {**self._state_payload(), "reply": reply, "request": request}
 
@@ -286,9 +297,10 @@ class DesktopController:
 
     def _sample(self, event: str | None) -> dict:
         rss, os_peak = read_process_memory_mib()
-        self.peak_rss_mib = max(self.peak_rss_mib, os_peak, rss)
-        sample = {"t": time.time(), "rssMib": rss, "peakMib": self.peak_rss_mib, "event": event}
-        self.rss_samples.append(sample)
+        with self._telemetry_lock:
+            self.peak_rss_mib = max(self.peak_rss_mib, os_peak, rss)
+            sample = {"t": time.time(), "rssMib": rss, "peakMib": self.peak_rss_mib, "event": event}
+            self.rss_samples.append(sample)
         return sample
 
     def _model_list(self) -> list[dict]:
@@ -299,20 +311,23 @@ class DesktopController:
         if pending is None:
             return None
         args = {name: value.isoformat() if isinstance(value, date) else value for name, value in pending.args.items()}
-        return {"canConfirm": self._session.can_confirm, "tool": pending.tool, "args": args,
-                "missing": list(self._session.missing),
-                "targetId": pending.args.get("task") or pending.args.get("row")}
+        tool = next((t for t in self._app_spec.app.tools if t.name == pending.tool), None)
+        target_id = pending.args["task"] if "task" in pending.args else pending.args.get("row")
+        return {"canConfirm": self._session.can_confirm, "tool": pending.tool,
+                "risk": tool.risk if tool is not None else "edit", "args": args,
+                "missing": list(self._session.missing), "targetId": target_id}
 
     def _telemetry(self) -> dict:
-        model = self._models[self._model_key]
-        return {"rssMib": self.rss_samples[-1]["rssMib"] if self.rss_samples else 0.0,
-                "peakMib": self.peak_rss_mib, "modelLoadMs": self.model_load_ms,
-                "activeModel": model.key, "activeBackend": model.backend, "activeModelLabel": model.label,
-                "activeModelDiskMib": model.disk_mib, "requestCount": len(self.request_history),
-                "totalQuestions": sum(r["questionCount"] for r in self.request_history),
-                "samples": list(self.rss_samples),
-                "recentLatencies": [r["latencyMs"] for r in self.request_history],
-                "lastRequest": self.last_request}
+        with self._telemetry_lock:
+            model = self._models[self._model_key]
+            return {"rssMib": self.rss_samples[-1]["rssMib"] if self.rss_samples else 0.0,
+                    "peakMib": self.peak_rss_mib, "modelLoadMs": self.model_load_ms,
+                    "activeModel": model.key, "activeBackend": model.backend, "activeModelLabel": model.label,
+                    "activeModelDiskMib": model.disk_mib, "requestCount": len(self.request_history),
+                    "totalQuestions": sum(r["questionCount"] for r in self.request_history),
+                    "samples": list(self.rss_samples),
+                    "recentLatencies": [r["latencyMs"] for r in self.request_history],
+                    "lastRequest": self.last_request}
 
     def _state_payload(self) -> dict:
         headers, rows = self._app_spec.view_state(self._session.state)
@@ -369,12 +384,34 @@ def _routes(controller: DesktopController) -> dict[tuple[str, str], object]:
 class _Handler(SimpleHTTPRequestHandler):
     routes: ClassVar[dict] = {}
 
+    def _valid_host(self) -> bool:
+        expected = f"127.0.0.1:{self.server.server_address[1]}"
+        return self.headers.get("Host") == expected
+
     def do_GET(self) -> None:
+        if not self._valid_host():
+            self._reply(403, {"ok": False, "error": "invalid Host header"})
+            return
         if not self._api("GET", {}):
             super().do_GET()
 
     def do_POST(self) -> None:
-        length = int(self.headers.get("Content-Length") or 0)
+        if not self._valid_host():
+            self._reply(403, {"ok": False, "error": "invalid Host header"})
+            return
+        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self._reply(415, {"ok": False, "error": "Content-Type must be application/json"})
+            return
+        raw_length = self.headers.get("Content-Length") or "0"
+        try:
+            length = int(raw_length)
+        except ValueError:
+            self._reply(400, {"ok": False, "error": "invalid Content-Length"})
+            return
+        if length < 0:
+            self._reply(400, {"ok": False, "error": "invalid Content-Length"})
+            return
         try:
             body = json.loads(self.rfile.read(length) or b"{}") if length else {}
         except json.JSONDecodeError:
@@ -406,9 +443,11 @@ class _Handler(SimpleHTTPRequestHandler):
         pass
 
 
-def start_ui_server(ui_dir: Path, controller: DesktopController, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
-    """Serve ui_dir and the JSON endpoints on 127.0.0.1 in a daemon thread; return the server and its URL."""
-    handler = type("UiHandler", (_Handler,), {"routes": _routes(controller)})
+def start_ui_server(ui_dir: Path, controller: DesktopController, port: int = 0,
+                    enable_api: bool = True) -> tuple[ThreadingHTTPServer, str]:
+    """Serve ui_dir (and optional JSON endpoints) on 127.0.0.1 in a daemon thread."""
+    routes = _routes(controller) if enable_api else {}
+    handler = type("UiHandler", (_Handler,), {"routes": routes})
     server = ThreadingHTTPServer(("127.0.0.1", port), partial(handler, directory=str(ui_dir)))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -425,7 +464,7 @@ def launch_desktop(app_name: str = "todo", model_key: str | None = None, glass: 
         except ImportError as error:
             raise SystemExit("The desktop window needs pywebview: pip install 'musdk-ai[desktop]' "
                              "or uv sync --extra desktop (or pass --browser).") from error
-    server, url = start_ui_server(UI_DIR, controller, port)
+    server, url = start_ui_server(UI_DIR, controller, port, enable_api=browser)
     title = f"MuSDK: {controller.get_bootstrap()['title']}"
     try:
         if browser:
