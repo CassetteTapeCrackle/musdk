@@ -9,7 +9,12 @@ to bound training activation memory.
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
+
+from musdk.eval.folds import ensure_not_heldout
+
+INSTALL_HINT = "install the training extra first: pip install 'musdk-ai[train]'"
 
 
 def clamp_eval_batch(batch_size: int, limit: int) -> int:
@@ -17,8 +22,14 @@ def clamp_eval_batch(batch_size: int, limit: int) -> int:
 
 
 def run_finetune(args: argparse.Namespace) -> dict[str, object]:
-    import torch
-    from laya import train as laya_train
+    for path in (args.data, args.eval_data, args.base, args.out):
+        if path is not None:
+            ensure_not_heldout(path)
+    try:
+        import torch
+        from laya import train as laya_train
+    except ImportError as error:
+        raise ImportError(f"{error.name or 'torch'} is not installed; {INSTALL_HINT}") from error
 
     torch.set_float32_matmul_precision("high")
     original = laya_train.calibration_records
@@ -77,8 +88,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-checkpointing", dest="gradient_checkpointing", action="store_false")
     parser.set_defaults(gradient_checkpointing=True)
     args = parser.parse_args(argv)
+    try:
+        for path in (args.data, args.eval_data, args.base, args.out):
+            if path is not None:
+                ensure_not_heldout(path)
+    except ValueError as error:
+        parser.error(str(error))
 
-    summary = run_finetune(args)
+    try:
+        summary = run_finetune(args)
+    except ImportError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     print(f"train items: {summary['train_items']}, calibration items: {summary['calibration_items']}, "
           f"eval items: {summary['eval_items']}, skipped: {summary['skipped']}")
     print(f"epoch loss: {[round(value, 4) for value in summary['epoch_loss']]}")

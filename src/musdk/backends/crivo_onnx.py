@@ -18,6 +18,9 @@ from musdk.runtime.decision import Backend, Decision, Kind, State
 QUESTION_TYPES = {"noul": 0, "choice": 1, "score": 2}
 NOUL_FALSE = "No."
 NOUL_TRUE = "Yes."
+MAX_LENGTH = 32768
+# Extreme logits underflow to exactly 0.0, which temperature calibration cannot take the log of.
+MIN_PROBABILITY = 1e-6
 
 
 class _Tok:
@@ -63,8 +66,15 @@ def option_texts(qtype: str, criteria: object) -> list[str]:
     raise ValueError(f"unknown question type {qtype!r}")
 
 
+def floor_probabilities(probs: list[float]) -> list[float]:
+    """Lift every probability to MIN_PROBABILITY and renormalise to sum to one."""
+    floored = [max(p, MIN_PROBABILITY) for p in probs]
+    total = sum(floored)
+    return [p / total for p in floored]
+
+
 def encode_question(tok: _Tok, state: object, question: str, options: list[str],
-                    kind: Kind, max_length: int = 32768) -> tuple[list[int], list[int], int]:
+                    kind: Kind, max_length: int = MAX_LENGTH) -> tuple[list[int], list[int], int]:
     qtype = "noul" if kind == "noul" else "choice"
     if kind == "noul":
         texts = option_texts("noul", None)
@@ -77,15 +87,19 @@ def encode_question(tok: _Tok, state: object, question: str, options: list[str],
         positions.append(len(ids))
         ids += [tok.opt_id, *tok.encode(text)]
     if len(ids) > max_length:
-        raise ValueError(f"question needs {len(ids)} tokens, above max_length={max_length}")
+        raise ValueError(f"question needs {len(ids)} tokens, above the model limit of {max_length}"
+                         " tokens (max_length or the config max_position_embeddings): shorten the"
+                         " state or ask about fewer options")
     return ids, positions, QUESTION_TYPES[qtype]
 
 
 class CrivoOnnxBackend(Backend):
     max_options = 64
+    max_length = MAX_LENGTH
 
     def __init__(self, model_dir: Path | str, onnx_path: Path | str | None = None, *,
-                 memory_pattern: bool = False, threads: int | None = None, **kwargs):
+                 memory_pattern: bool = False, threads: int | None = None,
+                 max_length: int = MAX_LENGTH, **kwargs):
         super().__init__(**kwargs)
         self.model_dir = Path(model_dir)
         self.onnx_path = Path(onnx_path) if onnx_path is not None else self.model_dir / "model.onnx"
@@ -93,6 +107,9 @@ class CrivoOnnxBackend(Backend):
             raise FileNotFoundError(f"ONNX model not found: {self.onnx_path}")
         with (self.model_dir / "config.json").open(encoding="utf-8") as file:
             self.cfg = json.load(file)
+        # The encoder has no position table past max_position_embeddings: longer inputs fail or crawl.
+        positions = self.cfg.get("max_position_embeddings")
+        self.max_length = min(max_length, int(positions)) if positions else max_length
         decision = self.cfg.get("decision") or {}
         opt_token = decision.get("opt_token", "[OPT]")
         fallback_opt_id = decision.get("opt_token_id", -1)
@@ -108,7 +125,8 @@ class CrivoOnnxBackend(Backend):
         self.name = f"crivo-onnx:{self.onnx_path}"
 
     def _choice(self, state: State, question: str, options: list[str], kind: Kind) -> Decision:
-        ids, positions, qtype = encode_question(self.tok, state, question, options, kind)
+        ids, positions, qtype = encode_question(self.tok, state, question, options, kind,
+                                                 self.max_length)
         k = len(positions)
         input_ids = np.array([ids], dtype=np.int64)
         marker_pos = np.array([positions], dtype=np.int64)
@@ -127,7 +145,7 @@ class CrivoOnnxBackend(Backend):
         p = p / p.sum()
         if kind == "noul":
             yes = float(p[1])
-            probs = [1.0 - yes, yes]
+            probs = floor_probabilities([1.0 - yes, yes])
         else:
-            probs = [float(v) for v in p]
+            probs = floor_probabilities([float(v) for v in p])
         return Decision(question, options, probs, kind, prompt_tokens=len(ids))

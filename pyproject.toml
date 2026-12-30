@@ -4,7 +4,7 @@ version = "0.1.0a2"
 description = "Typed decisions for any app: a tiny model answers typed questions with calibrated probabilities, plain code runs the loop."
 readme = "README.md"
 license = "AGPL-3.0-only"
-license-files = ["LICENSE", "NOTICE"]
+license-files = ["LICENSE", "NOTICE", "licenses/Apache-2.0.txt"]
 authors = [{ name = "Matt" }]
 requires-python = ">=3.11"
 dependencies = []
@@ -34,6 +34,29 @@ model = [
 ]
 # Build ONNX artifacts from a fine-tuned checkpoint (musdk build-onnx).
 onnx = [
+    "huggingface-hub",
+    "numpy>=2.4.6",
+    "onnx>=1.16",
+    "safetensors>=0.4",
+    "torch>=2.4",
+    "transformers>=4.48",
+]
+# The Laya backend (musdk eval/calibrate --backend laya) and its training tool.
+laya = [
+    "laya>=0.7.1",
+    "torch>=2.4",
+    "transformers>=4.48",
+]
+# The GLiNER2 backend.
+gliner2 = [
+    "gliner2",
+    "torch>=2.4",
+    "transformers>=4.48",
+]
+# Train and build a model end to end (finetune tools, musdk build-onnx).
+train = [
+    "huggingface-hub",
+    "laya>=0.7.1",
     "numpy>=2.4.6",
     "onnx>=1.16",
     "safetensors>=0.4",
@@ -56,7 +79,7 @@ build-backend = "hatchling.build"
 packages = ["src/musdk"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/musdk", "tests", "docs", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE", "NOTICE"]
+include = ["src/musdk", "tests", "docs", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE", "NOTICE", "licenses"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -13,21 +13,35 @@ import importlib.metadata
 import importlib.util
 import json
 import platform
+import re
 import shlex
 import subprocess
 import sys
+import traceback
 from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
-from musdk.backends.registry import backend_names
-from musdk.contract import registry
-from musdk.eval.folds import ensure_not_heldout
-from musdk.models.adapters import get_model_adapter, model_adapter_names
 from musdk.resources import PACKAGE_DIR, RESOURCE_DIRS
 
+if TYPE_CHECKING:
+    from types import ModuleType
+
+    from musdk.models.manifest import ModelEntry
+
 OPTIONAL_PACKAGES = ("numpy", "onnxruntime", "tokenizers", "gradio", "torch", "transformers", "onnx",
-                     "safetensors")
+                     "onnxscript", "safetensors", "huggingface_hub", "laya", "gliner2")
+# The extra that installs each optional module, for the hint printed after an ImportError.
+EXTRA_FOR_MODULE = {"numpy": "model", "onnxruntime": "model", "tokenizers": "model", "torch": "onnx",
+                    "transformers": "onnx", "onnx": "onnx", "onnxscript": "onnx", "safetensors": "onnx",
+                    "huggingface_hub": "onnx", "gradio": "demo", "laya": "laya", "gliner2": "gliner2"}
+_PLUGIN_ERRORS = (ImportError, ValueError, RuntimeError, SyntaxError)
+_PLUGIN_SOURCES = (("contract/registry.py", "MUSDK_APPS", "musdk.apps"),
+                   ("backends/registry.py", "MUSDK_BACKENDS", "musdk.backends"),
+                   ("models/adapters.py", "MUSDK_MODELS", "musdk.models"))
+_NO_REGISTRY_COMMANDS = ("resources", "doctor")
 
 
 def version() -> str:
@@ -35,6 +49,78 @@ def version() -> str:
         return importlib.metadata.version("musdk-ai")
     except importlib.metadata.PackageNotFoundError:
         return "unknown"
+
+
+_core: SimpleNamespace | None = None
+_core_error: str | None = None
+
+
+def _plugin_failure_text(error: BaseException) -> str:
+    """Say which plugin (env var module or entry point) raised while the registries loaded."""
+    if type(error).__name__ == "PluginLoadError":  # its message already names the plugin
+        return str(error)
+    detail = f"{type(error).__name__}: {error}"
+    for frame, _ in traceback.walk_tb(error.__traceback__):
+        if frame.f_code.co_name != "_load_plugins":
+            continue
+        path = Path(frame.f_code.co_filename).as_posix()
+        for suffix, variable, group in _PLUGIN_SOURCES:
+            if path.endswith(suffix):
+                local = frame.f_locals
+                if "plugin" in local:
+                    return f"could not load entry point {getattr(local['plugin'], 'name', '?')} " \
+                           f"(group {group}): {detail}"
+                return f"could not load plugin module {local.get('module')} named in {variable}: {detail}"
+    return (f"could not load a musdk plugin: {detail}; check MUSDK_APPS, MUSDK_BACKENDS, MUSDK_MODELS "
+            "and the musdk.* entry points")
+
+
+def _load_core() -> SimpleNamespace | None:
+    """Import the plugin-loading registries once; None, with _core_error set, when a plugin is broken."""
+    global _core, _core_error
+    if _core is None and _core_error is None:
+        try:
+            from musdk.backends import registry as backends
+            from musdk.contract import registry
+            from musdk.eval import folds
+            from musdk.models import adapters
+        except _PLUGIN_ERRORS as error:
+            _core_error = _plugin_failure_text(error)
+        else:
+            _core = SimpleNamespace(registry=registry, backend_names=backends.backend_names,
+                                    ensure_not_heldout=folds.ensure_not_heldout,
+                                    load_fold_map=folds.load_fold_map, adapters=adapters)
+    return _core
+
+
+def _require_core() -> SimpleNamespace:
+    core = _load_core()
+    if core is None:
+        raise RuntimeError(_core_error)
+    return core
+
+
+def ensure_not_heldout(path: Path | str) -> Path:
+    return _require_core().ensure_not_heldout(path)
+
+
+def _choices(values: Sequence[str]) -> Sequence[str] | None:
+    """Argparse choices, or None (any value) when a broken plugin keeps the registries from loading."""
+    return values if _load_core() is not None else None
+
+
+def _import_error_text(error: ImportError) -> str:
+    """The error text plus the pip extra that provides the missing module."""
+    named = re.search(r"No module named '([^']+)'", str(error))
+    missing = error.name or (named.group(1) if named else "")
+    extra = EXTRA_FOR_MODULE.get(missing.split(".")[0])
+    return f"{error}. Install the {extra} extra: pip install 'musdk-ai[{extra}]'" if extra else str(error)
+
+
+def _print_error(error: BaseException) -> int:
+    text = _import_error_text(error) if isinstance(error, ImportError) else str(error)
+    print(f"error: {text}", file=sys.stderr)
+    return 1
 
 
 def _write_json(path: Path, payload: object) -> None:
@@ -48,7 +134,7 @@ def _read_dataset(path: Path) -> object:
 
 
 def _app_choice(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--app", choices=registry.APP_NAMES, default="todo",
+    parser.add_argument("--app", choices=_choices(_app_names()), default="todo",
                         help="registered app (default: todo)")
 
 
@@ -72,14 +158,24 @@ def _print_json(payload: object) -> None:
 # apps / doctor
 
 
+def _app_names() -> tuple[str, ...]:
+    core = _load_core()
+    return tuple(core.registry.APP_NAMES) if core is not None else ()
+
+
+def _backend_names() -> tuple[str, ...]:
+    core = _load_core()
+    return tuple(core.backend_names()) if core is not None else ()
+
+
 def _eval_backends() -> tuple[str, ...]:
-    return ("oracle", *backend_names())
+    return ("oracle", *_backend_names())
 
 
 def cmd_apps(args: argparse.Namespace) -> int:
     apps = []
-    for name in registry.APP_NAMES:
-        app = registry.get_app(name).app
+    for name in _app_names():
+        app = _require_core().registry.get_app(name).app
         apps.append({"name": name, "description": app.description,
                      "tools": [{"name": tool.name, "risk": tool.risk} for tool in app.tools]})
     if args.json:
@@ -107,19 +203,35 @@ def _mib(size: int) -> str:
     return f"{size / (1 << 20):.0f} MiB"
 
 
+def _fetch_hint(entry: ModelEntry, path: Path) -> str:
+    parts = ["use it:"]
+    app_scope = getattr(entry, "app", None)
+    if app_scope:
+        parts.append(f"--app {app_scope}")
+    parts.append(f"--backend {entry.backend} --model {path}")
+    if entry.calibration:
+        parts.append(f"--calibration {RESOURCE_DIRS['configs'] / entry.calibration}")
+    return " ".join(parts)
+
+
 def cmd_models(args: argparse.Namespace) -> int:
     from musdk.models import manifest
 
     try:
         if args.action == "list":
-            entries = [{"name": e.name, "backend": e.backend, "license": e.license, "status": e.status,
+            entries = [{"name": e.name, "backend": e.backend, "description": e.description,
+                        "license": e.license, "license_note": e.license_note, "status": e.status,
                         "download": _mib(e.archive_size), "calibration": e.calibration,
                         "installed": manifest.is_installed(e.name)} for e in manifest.load_manifest().values()]
             if args.json:
                 _print_json(entries)
-            for entry in () if args.json else entries:
+                return 0
+            for entry in entries:
                 print(f"{entry['name']}  backend {entry['backend']}  license {entry['license']}  "
                       f"{entry['status']}  {entry['download']}  {'installed' if entry['installed'] else 'not installed'}")
+                print(f"  {entry['description']}")
+                if entry["license_note"]:
+                    print(f"  license note: {entry['license_note']}")
             return 0
         if args.name is None:
             print(f"error: musdk models {args.action} needs a model name", file=sys.stderr)
@@ -129,66 +241,113 @@ def cmd_models(args: argparse.Namespace) -> int:
             if not manifest.is_installed(entry.name):
                 print(f"error: {entry.name} is not installed; run musdk models fetch {entry.name}", file=sys.stderr)
                 return 1
-            print(manifest.model_dir(entry.name))
+            path = manifest.model_dir(entry.name)
+            if args.json:
+                _print_json({"name": entry.name, "path": str(path), "installed": True})
+            else:
+                print(path)
             return 0
         entry = manifest.get_entry(args.name)
-        if entry.license_note:
+        if entry.license_note and not args.json:
             print(f"license {entry.license}: {entry.license_note}")
         path = manifest.fetch(args.name, args.source, args.force)
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    hint = _fetch_hint(entry, path)
+    if args.json:
+        _print_json({"name": entry.name, "path": str(path), "backend": entry.backend,
+                     "description": entry.description, "license": entry.license,
+                     "license_note": entry.license_note, "use_it": hint.removeprefix("use it: ")})
+        return 0
     print(f"installed {entry.name} at {path}")
-    if entry.calibration:
-        print(f"use it: --backend {entry.backend} --model {path} --calibration "
-              f"{RESOURCE_DIRS['configs'] / entry.calibration}")
+    print(hint)
+    app_scope = getattr(entry, "app", None)
+    if app_scope:
+        print(f"note: this model and calibration are fitted for the {app_scope} app only")
     return 0
 
 
+def _infer_backend(model: Path, artifacts: ModuleType) -> str | None:
+    """The one artifact layout the files in model complete, or None when none or several do."""
+    matches = [name for name in artifacts.ARTIFACT_LAYOUTS if not artifacts.missing_files(model, name)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
-    from musdk.models import artifacts
-
-
+    core = _load_core()
+    resources = {name: path.is_dir() for name, path in RESOURCE_DIRS.items()}
     report: dict[str, object] = {
         "python": platform.python_version(),
         "version": version(),
         "package_root": str(PACKAGE_DIR),
-        "resources": {name: path.is_dir() for name, path in RESOURCE_DIRS.items()},
-        "apps": list(registry.APP_NAMES),
-        "backends": list(_eval_backends()),
+        "resources": resources,
+        "apps": list(_app_names()),
+        "backends": list(_eval_backends()) if core is not None else [],
         "packages": {name: importlib.util.find_spec(name) is not None for name in OPTIONAL_PACKAGES},
     }
+    environment_problems = [f"missing resource directory {name}" for name, ok in resources.items() if not ok]
+    if core is None:
+        environment_problems.append(f"plugin load failed: {_core_error}")
+    report["problems"] = environment_problems
     problems: list[str] = []
+    warnings: list[str] = []
     model, backend = args.model, args.backend
-    if model is not None and not model.exists():
-        from musdk.models import manifest
+    if core is not None:
+        from musdk.models import artifacts
 
-        known = manifest.load_manifest().get(str(model))  # a manifest name stands for its cache directory
-        if known is not None:
-            model, backend = manifest.model_dir(known.name), backend or known.backend
-    if model is not None:
-        if not model.is_dir():
-            problems.append(f"model directory {model} does not exist")
-        elif backend is not None:
-            problems += [f"missing {name}" for name in artifacts.missing_files(model, backend)]
-        if args.verify and model.is_dir():
-            problems += artifacts.verify_checksums(model)
-        report["model"] = {"path": str(model), "backend": backend, "problems": problems}
+        if backend is not None:
+            layout = artifacts.ARTIFACT_LAYOUTS.get(backend)
+            report["backend"] = {"name": backend, "registered": backend in _backend_names(),
+                                 "artifact_layout": None if layout is None else list(layout)}
+        if model is not None and not model.exists():
+            from musdk.models import manifest
+
+            known = manifest.load_manifest().get(str(model))  # a manifest name stands for its cache directory
+            if known is not None:
+                model, backend = manifest.model_dir(known.name), backend or known.backend
+        if model is not None:
+            if not model.is_dir():
+                problems.append(f"model directory {model} does not exist")
+            else:
+                if backend is None and args.verify:
+                    backend = _infer_backend(model, artifacts)
+                    if backend is None:
+                        warnings.append("backend layout could not be inferred, so only checksums.json was "
+                                        "checked; pass --backend to check the required files")
+                if backend is None:
+                    pass
+                elif backend in artifacts.ARTIFACT_LAYOUTS:
+                    problems += [f"missing {name}" for name in artifacts.missing_files(model, backend)]
+                else:
+                    warnings.append(f"backend {backend} has no artifact layout, so its files were not checked")
+                if args.verify:
+                    problems += artifacts.verify_checksums(model)
+            report["model"] = {"path": str(model), "backend": backend, "problems": problems,
+                               "warnings": warnings}
     if args.json:
         _print_json(report)
     else:
         print(f"musdk {report['version']}, python {report['python']}, package root {PACKAGE_DIR}")
-        resources = report["resources"]
-        assert isinstance(resources, Mapping)
         print("resources: " + ", ".join(f"{name} {'yes' if ok else 'MISSING'}" for name, ok in resources.items()))
-        print("apps: " + ", ".join(registry.APP_NAMES))
-        print("backends: " + ", ".join(_eval_backends()))
+        print("apps: " + ", ".join(_app_names()))
+        print("backends: " + ", ".join(_eval_backends() if core is not None else ()))
         packages = report["packages"]
         assert isinstance(packages, Mapping)
         print("packages: " + ", ".join(f"{name} {'yes' if ok else 'no'}" for name, ok in packages.items()))
-        if model is not None:
+        if environment_problems:
+            print("problems: " + "; ".join(environment_problems))
+        info = report.get("backend")
+        if isinstance(info, Mapping):
+            layout_text = ("artifact layout " + ", ".join(info["artifact_layout"]) if info["artifact_layout"]
+                           else "no artifact layout")
+            print(f"backend {info['name']}: {'registered' if info['registered'] else 'not registered'}, "
+                  f"{layout_text}")
+        if "model" in report:
             print(f"model {model}: " + ("ok" if not problems else "; ".join(problems)))
-    return 1 if problems else 0
+            for warning in warnings:
+                print(f"warning: {warning}", file=sys.stderr)
+    return 1 if problems or environment_problems else 0
 
 
 # check / eval
@@ -197,12 +356,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 def _oracle_summary(report: Mapping[str, object]) -> dict[str, object]:
     records = report["records"]
     assert isinstance(records, list)
-    return {
+    failed = [record for record in records if not record["task_success"]]
+    summary: dict[str, object] = {
         "total": report["total"],
         "task_successes": report["task_successes"],
         "wrong_actions": report["wrong_actions"],
-        "failed_ids": [record["id"] for record in records if not record["task_success"]],
+        "failed_ids": [record["id"] for record in failed],
     }
+    if failed:  # shortcut: the key only appears on failure so a clean report keeps its original shape
+        summary["failed_reasons"] = {
+            record["id"]: f"expected {record['expected_outcome']}, got {record['outcome']}"
+                          + (f" ({record['reason']})" if record.get("reason") else "")
+                          + f", {record['wrong_actions']} wrong actions"
+            for record in failed}
+    return summary
 
 
 def check_file(path: Path, app: str, today: date | None = None, lexical: bool = False) -> dict[str, object]:
@@ -248,6 +415,9 @@ def cmd_check(args: argparse.Namespace) -> int:
                     failed = f", failed {', '.join(stats['failed_ids'])}" if stats["failed_ids"] else ""
                 print(f"{mark} {result['file']} {name}: {stats['task_successes']}/{stats['total']} success, "
                       f"{stats['wrong_actions']} wrong actions{failed}")
+                if name == "oracle":
+                    for record_id, reason in stats.get("failed_reasons", {}).items():
+                        print(f"     {record_id}: {reason}")
     return 0 if passed else 1
 
 
@@ -259,16 +429,16 @@ def cmd_eval(args: argparse.Namespace) -> int:
         if args.calibration is not None:
             from musdk.eval.calibration import load_calibration_file
 
-            calibration, thresholds = load_calibration_file(args.calibration)
+            calibration, thresholds = load_calibration_file(ensure_not_heldout(args.calibration))
+        known_cases = None if args.known_cases is None else ensure_not_heldout(args.known_cases)
         report = evaluate_dataset(
             _read_dataset(args.file), args.backend, args.today, args.model,
-            reasoning=args.reasoning or args.search, known_cases=args.known_cases, search=args.search,
+            reasoning=args.reasoning or args.search, known_cases=known_cases, search=args.search,
             search_depth=args.search_depth, search_width=args.search_width,
             fuzzy_known_cases=args.fuzzy_known_cases, calibration=calibration, thresholds=thresholds,
             app=args.app)
     except (OSError, ValueError, ImportError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+        return _print_error(error)
     meta = {"app": args.app, "dataset": str(args.file), "backend": args.backend, "model": args.model,
             "calibration": None if args.calibration is None else str(args.calibration)}
     if args.split is not None:
@@ -294,15 +464,24 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     if args.max_wrong_actions is not None and args.max_wrong_actions < 0:
         print("error: --max-wrong-actions must be non-negative", file=sys.stderr)
         return 1
+    if args.fold is not None and args.folds is None:
+        print("error: --fold needs --folds PATH", file=sys.stderr)
+        return 2
+    fold = args.fold or "calibration"
     try:
         backend = build_backend(args.backend, args.model)
         today, records = validate_dataset(_read_dataset(args.file), args.today, args.app)
+        if args.folds is not None:
+            fold_map = _require_core().load_fold_map(args.folds, expected_ids=[record.id for record in records])
+            chosen = fold_map.ids_in(fold)
+            records = [record for record in records if record.id in chosen]
     except (OSError, ValueError, ImportError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+        return _print_error(error)
     pairs = cal.collect_calibration_pairs(records, backend, today, app=args.app)
     if not pairs.pairs:
         print("error: no calibration pairs collected", file=sys.stderr)
+        for reason in pairs.errors:
+            print(f"  {reason}", file=sys.stderr)
         return 1
     fitted = cal.fit_temperatures(pairs.pairs)
     metrics = cal.compare_calibration(pairs.pairs, fitted)
@@ -311,6 +490,7 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     # The report shape is the one `python -m musdk.eval.calibration --json` prints, which
     # load_calibration_file reads back for --calibration.
     report = {"app": args.app, "dataset": str(args.file), "model": args.model,
+              **({"folds": str(args.folds), "fold": fold} if args.folds is not None else {}),
               **cal._report(pairs, fitted, metrics, result, backend.name)}
     if args.out is not None:
         _write_json(args.out, report)
@@ -318,6 +498,10 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         _print_json(report)
     else:
         cal._print_report(report)
+    if args.max_wrong_actions is not None and not result.feasible:
+        print(f"warning: --max-wrong-actions {args.max_wrong_actions} is infeasible: the safest thresholds "
+              f"still make {result.wrong_actions} wrong actions, so they are not a safe fit", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -327,26 +511,32 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
 def cmd_teacher(args: argparse.Namespace) -> int:
     from musdk.eval import teacher
 
-    argv = ["--app", args.app, "--count", str(args.count)]
-    if args.print_prompt:
-        argv.append("--print-prompt")
-    elif args.validate is not None:
-        argv += ["--validate", str(ensure_not_heldout(args.validate))]
-    else:
-        argv.append("--generate")
-    for flag, value in (("--out", args.out), ("--base-url", args.base_url), ("--model", args.model)):
-        if value is not None:
-            argv += [flag, str(value)]
-    return teacher.main(argv)
+    try:
+        argv = ["--app", args.app, "--count", str(args.count)]
+        if args.print_prompt:
+            argv.append("--print-prompt")
+        elif args.validate is not None:
+            argv += ["--validate", str(ensure_not_heldout(args.validate))]
+        else:
+            argv.append("--generate")
+        for flag, value in (("--out", args.out), ("--base-url", args.base_url), ("--model", args.model)):
+            if value is not None:
+                argv += [flag, str(value)]
+        return teacher.main(argv)
+    except ValueError as error:
+        return _print_error(error)
 
 
 def cmd_export(args: argparse.Namespace) -> int:
     from musdk.eval import training_data
 
-    argv = ["--app", args.app, "--out", str(args.out), "--summary"]
-    for path in args.files:
-        argv += ["--file", str(ensure_not_heldout(path))]
-    return training_data.main(argv)
+    try:
+        argv = ["--app", args.app, "--out", str(args.out), "--summary"]
+        for path in args.files:
+            argv += ["--file", str(ensure_not_heldout(path))]
+        return training_data.main(argv)
+    except ValueError as error:
+        return _print_error(error)
 
 
 def cmd_known_cases(args: argparse.Namespace) -> int:
@@ -366,26 +556,57 @@ def cmd_known_cases(args: argparse.Namespace) -> int:
 
 def onnx_command(args: argparse.Namespace) -> list[str]:
     options = {"block_size": args.block_size, "accuracy_level": args.accuracy_level, "keep_work": args.keep_work}
-    return get_model_adapter(args.family).build_onnx_command(args.checkpoint, args.out, options, args.python)
+    return _require_core().adapters.get_model_adapter(args.family).build_onnx_command(args.checkpoint, args.out, options, args.python)
+
+
+def _file_stamp(path: Path) -> tuple[int, int, int]:
+    stat = path.stat()
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+def _dir_stamps(root: Path) -> dict[str, tuple[int, int, int]]:
+    return {
+        path.relative_to(root).as_posix(): _file_stamp(path)
+        for path in root.rglob("*")
+        if path.is_file()
+    }
 
 
 def cmd_build_onnx(args: argparse.Namespace) -> int:
     from musdk.models import artifacts
 
-
     command = onnx_command(args)
     print("+ " + shlex.join(command))
     if args.dry_run:
         return 0
-    completed = subprocess.run(command, check=False)
+    adapter = _require_core().adapters.get_model_adapter(args.family)
+    expected = {name for layout in adapter.artifact_layouts.values() for name in layout}
+    before = _dir_stamps(args.out) if args.out.is_dir() else {}
+    try:
+        completed = subprocess.run(command, check=False)
+    except OSError as error:
+        print(f"error: could not run {args.python}: {error}", file=sys.stderr)
+        return 1
     if completed.returncode != 0:
         return completed.returncode
-    missing = [name for layout in get_model_adapter(args.family).artifact_layouts.values() for name in layout
+    missing = [name for layout in adapter.artifact_layouts.values() for name in layout
                if not (args.out / name).is_file()]
     if missing:
         print(f"error: {args.out} is missing {', '.join(missing)}", file=sys.stderr)
         return 1
-    print(f"wrote {artifacts.write_checksums(args.out)}")
+    checksums = artifacts.artifact_checksums(args.out)
+    stale = sorted(
+        name for name in checksums
+        if name not in expected and name in before and _file_stamp(args.out / name) == before[name]
+    )
+    if stale:
+        checksum_path = args.out / artifacts.CHECKSUM_FILE
+        _write_json(checksum_path, {name: digest for name, digest in checksums.items() if name not in stale})
+        print(f"warning: left pre-existing file(s) out of {artifacts.CHECKSUM_FILE}: {', '.join(stale)}",
+              file=sys.stderr)
+    else:
+        checksum_path = artifacts.write_checksums(args.out)
+    print(f"wrote {checksum_path}")
     return 0
 
 
@@ -393,16 +614,17 @@ def cmd_build_onnx(args: argparse.Namespace) -> int:
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
+    mode = args.mode or ("compression" if args.max_accuracy_drop is not None else "strict")
     try:
         from musdk.tools import promotion_gate as gate
 
         result = gate.evaluate_gate(gate.load_report(args.champion), gate.load_report(args.candidate),
                                     args.split, mode=args.mode, max_accuracy_drop=args.max_accuracy_drop)
         report = {"passed": result.passed, "failures": list(result.failures), "details": list(result.details),
-                  "champion": str(args.champion), "candidate": str(args.candidate), "mode": args.mode}
+                  "champion": str(args.champion), "candidate": str(args.candidate), "mode": mode}
     except (OSError, ValueError) as error:
         report = {"passed": False, "failures": [str(error)], "details": [],
-                  "champion": str(args.champion), "candidate": str(args.candidate), "mode": args.mode}
+                  "champion": str(args.champion), "candidate": str(args.candidate), "mode": mode}
     if args.out is not None:
         _write_json(args.out, report)
     if args.json:
@@ -417,7 +639,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
 # serve
 
 
-def launch_web(agent: object, session_file: Path | None) -> None:
+def launch_web(agent: object, session_file: Path | None,
+               launch_kwargs: Mapping[str, object] | None = None) -> None:
     import gradio as gr
 
     from musdk.runtime import web
@@ -428,7 +651,7 @@ def launch_web(agent: object, session_file: Path | None) -> None:
         page = web.build(agent, session_file)
     except SessionStoreError as error:
         raise SystemExit(f"Could not load session file: {error}") from error
-    page.launch(theme=theme)
+    page.launch(theme=theme, **(launch_kwargs or {}))
 
 
 def cmd_serve(args: argparse.Namespace, web_argv: Sequence[str]) -> int:
@@ -436,12 +659,14 @@ def cmd_serve(args: argparse.Namespace, web_argv: Sequence[str]) -> int:
         from musdk.runtime import web
 
         options = web.choose_web_options(list(web_argv))
+        for path in (options.calibration, options.known_cases, options.session_file):
+            if path is not None:
+                ensure_not_heldout(path)
         agent = web.prepare_agent(options)
     except (OSError, ValueError, ImportError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+        return _print_error(error)
     try:
-        launch_web(agent, options.session_file)
+        launch_web(agent, options.session_file, web.launch_kwargs(options))
     except ImportError as error:
         print(f"error: {error}. The chat demo needs the demo extra: pip install 'musdk-ai[demo]'", file=sys.stderr)
         return 1
@@ -457,15 +682,19 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     def stage_list(raw: str | None) -> tuple[str, ...] | None:
         return None if raw is None else tuple(name.strip() for name in raw.split(",") if name.strip())
 
+    only = stage_list(args.only)
+    if args.only is not None and not only:
+        print("error: --only needs at least one stage name", file=sys.stderr)
+        return 2
     try:
-        return pipeline.run_recipe(args.recipe, only=stage_list(args.only), skip=stage_list(args.skip) or (),
+        return pipeline.run_recipe(args.recipe, only=only, skip=stage_list(args.skip) or (),
                                    dry_run=args.dry_run, out=args.out)
     except (OSError, ValueError, ImportError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+        return _print_error(error)
 
 
 def build_parser() -> argparse.ArgumentParser:
+    _load_core()
     parser = argparse.ArgumentParser(prog="musdk", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version=f"musdk {version()}")
@@ -492,7 +721,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = commands.add_parser("doctor", help="check the environment and an optional model directory")
     doctor.add_argument("--model", type=Path, help="model artifact directory, or a name from musdk models list")
-    doctor.add_argument("--backend", choices=_artifact_layouts(), help="artifact layout to expect")
+    doctor.add_argument("--backend", choices=_choices(_doctor_backends()),
+                        help="registered backend; its artifact layout is checked when it has one")
     doctor.add_argument("--verify", action="store_true", help="verify the model's checksums.json")
     doctor.add_argument("--json", action="store_true")
     doctor.set_defaults(handler=cmd_doctor)
@@ -510,7 +740,8 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate = commands.add_parser("eval", help="run an app agent on a labelled dataset")
     _app_choice(evaluate)
     evaluate.add_argument("--file", required=True, type=Path, help="dev or stress dataset JSON")
-    evaluate.add_argument("--backend", choices=_eval_backends(), default="oracle", help="decision backend")
+    evaluate.add_argument("--backend", choices=_choices(_eval_backends()), default="oracle",
+                          help="decision backend")
     evaluate.add_argument("--model", help="model path or id passed to the backend")
     evaluate.add_argument("--today", type=date.fromisoformat, help="override the dataset reference_date")
     _add_agent_flags(evaluate)
@@ -522,10 +753,13 @@ def build_parser() -> argparse.ArgumentParser:
     calibrate = commands.add_parser("calibrate", help="fit temperatures and risk thresholds on dev data")
     _app_choice(calibrate)
     calibrate.add_argument("--file", required=True, type=Path, help="labelled dev dataset JSON")
-    calibrate.add_argument("--backend", required=True, choices=backend_names())
+    calibrate.add_argument("--backend", required=True, choices=_choices(_backend_names()))
     calibrate.add_argument("--model", help="model path or id passed to the backend")
     calibrate.add_argument("--today", type=date.fromisoformat, help="override the dataset reference_date")
     calibrate.add_argument("--max-wrong-actions", type=int, metavar="INT", help="wrong-action budget")
+    calibrate.add_argument("--folds", type=Path, metavar="PATH", help="fold map JSON; fit on one fold only")
+    calibrate.add_argument("--fold", choices=("tuning", "calibration"),
+                           help="fold to fit on (default: calibration; needs --folds)")
     calibrate.add_argument("--out", type=Path, help="write the calibration config JSON here")
     calibrate.add_argument("--json", action="store_true")
     calibrate.set_defaults(handler=cmd_calibrate)
@@ -557,10 +791,10 @@ def build_parser() -> argparse.ArgumentParser:
     known.set_defaults(handler=cmd_known_cases)
 
     onnx = commands.add_parser("build-onnx", help="build a weight-only int8 ONNX artifact directory")
-    onnx.add_argument("--family", required=True, choices=model_adapter_names())
+    onnx.add_argument("--family", required=True, choices=_choices(_adapter_names()))
     onnx.add_argument("--checkpoint", required=True, type=Path, help="fine-tuned checkpoint directory")
     onnx.add_argument("--out", required=True, type=Path, help="artifact output directory")
-    onnx.add_argument("--block-size", type=int, default=32, help="crivo quantizer block size (default: 32)")
+    onnx.add_argument("--block-size", type=_positive_int, default=32, help="crivo quantizer block size (default: 32)")
     onnx.add_argument("--accuracy-level", type=int, default=4, help="crivo MatMulNBits accuracy (default: 4)")
     onnx.add_argument("--keep-work", action="store_true", help="laya: keep the temporary fp32 export")
     onnx.add_argument("--python", default=sys.executable, help="interpreter with torch and onnx installed")
@@ -593,15 +827,33 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _artifact_layouts() -> tuple[str, ...]:
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"must be greater than 0, got {value}")
+    return value
+
+
+def _adapter_names() -> tuple[str, ...]:
+    core = _load_core()
+    return tuple(core.adapters.model_adapter_names()) if core is not None else ()
+
+
+def _doctor_backends() -> tuple[str, ...]:
+    """Every artifact layout, then the registered backends that have none (plugins, lexical)."""
+    if _load_core() is None:
+        return ()
     from musdk.models.artifacts import ARTIFACT_LAYOUTS
 
-    return tuple(ARTIFACT_LAYOUTS)
+    return (*ARTIFACT_LAYOUTS, *(name for name in _backend_names() if name not in ARTIFACT_LAYOUTS))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args, extra = parser.parse_known_args(argv)
+    if args.command not in _NO_REGISTRY_COMMANDS and _load_core() is None:
+        print(f"error: {_core_error}", file=sys.stderr)
+        return 1
     if args.command == "serve":
         return cmd_serve(args, extra)
     if extra:

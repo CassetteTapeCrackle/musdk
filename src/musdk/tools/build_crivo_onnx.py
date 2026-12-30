@@ -14,20 +14,42 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
-os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+from musdk.tools.build_laya_onnx import INSTALL_HINT, save_artifact
 
-import numpy as np
-import onnx
-import torch
-from onnx import helper, numpy_helper
-from safetensors.torch import load_file
+DEFAULT_BLOCK_SIZE = 32
+REQUIRED = ("model.safetensors", "config.json", "model.py", "tokenizer.json", "tokenizer_config.json")
 
 
-def load_model(checkpoint: Path):
+def _import(name: str) -> Any:
+    """Import a build dependency lazily, so `--help` works without the onnx extra."""
+    import importlib
+
+    os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+    try:
+        return importlib.import_module(name)
+    except ImportError as error:
+        raise ImportError(f"{error.name or name} is not installed; {INSTALL_HINT}") from error
+
+
+def check_checkpoint(checkpoint: Path) -> None:
+    """Raise FileNotFoundError naming every file a Crivo checkpoint is missing."""
+    missing = [name for name in REQUIRED if not (checkpoint / name).is_file()]
+    if missing:
+        raise FileNotFoundError(f"checkpoint {checkpoint} is missing: {', '.join(missing)}")
+
+
+def load_model(checkpoint: Path) -> Any:
+    load_file = _import("safetensors.torch").load_file
+    transformers = _import("transformers")
+    ModernBertConfig, ModernBertModel = transformers.ModernBertConfig, transformers.ModernBertModel
     sys.path.insert(0, str(checkpoint))
-    import model as crivo_model
-    from transformers import ModernBertConfig, ModernBertModel
+    sys.modules.pop("model", None)  # another checkpoint's model.py may already be cached
+    try:
+        import model as crivo_model
+    finally:
+        sys.path.remove(str(checkpoint))
 
     cfg = json.loads((checkpoint / "config.json").read_text())
     cfg.pop("decision", None)
@@ -38,17 +60,24 @@ def load_model(checkpoint: Path):
     return model.eval()
 
 
-class ExportWrapper(torch.nn.Module):
-    def __init__(self, model: torch.nn.Module):
-        super().__init__()
-        self.model = model
+def export_wrapper(model: Any) -> Any:
+    torch = _import("torch")
 
-    def forward(self, input_ids, attention_mask, opt_positions, opt_mask, qtype):
-        return self.model(input_ids, attention_mask, opt_positions, opt_mask, qtype, head_fp32=True)
+    class ExportWrapper(torch.nn.Module):
+        def __init__(self, model: Any) -> None:
+            super().__init__()
+            self.model = model
+
+        def forward(self, input_ids: Any, attention_mask: Any, opt_positions: Any,
+                    opt_mask: Any, qtype: Any) -> Any:
+            return self.model(input_ids, attention_mask, opt_positions, opt_mask, qtype, head_fp32=True)
+
+    return ExportWrapper(model)
 
 
 def export_fp32(checkpoint: Path, out_path: Path) -> None:
-    model = ExportWrapper(load_model(checkpoint))
+    torch = _import("torch")
+    model = export_wrapper(load_model(checkpoint))
     torch.backends.mha.set_fastpath_enabled(False)
     batch, seq, options = 2, 64, 3
     args = (
@@ -74,7 +103,8 @@ def export_fp32(checkpoint: Path, out_path: Path) -> None:
         )
 
 
-def _quantize_weight(weight: np.ndarray, block_size: int) -> tuple[np.ndarray, np.ndarray]:
+def _quantize_weight(weight: Any, block_size: int) -> tuple[Any, Any]:
+    np = _import("numpy")
     k, n = weight.shape
     blocks = (k + block_size - 1) // block_size
     padded = np.zeros((n, blocks * block_size), dtype=np.float32)
@@ -88,7 +118,11 @@ def _quantize_weight(weight: np.ndarray, block_size: int) -> tuple[np.ndarray, n
     return packed, scales
 
 
-def quantize_weights(source: Path, destination: Path, block_size: int = 64, accuracy_level: int = 4) -> int:
+def quantize_weights(source: Path, destination: Path, block_size: int = DEFAULT_BLOCK_SIZE,
+                     accuracy_level: int = 4) -> int:
+    np = _import("numpy")
+    onnx = _import("onnx")
+    helper, numpy_helper = onnx.helper, onnx.numpy_helper
     model = onnx.load(str(source))
     initializers = {w.name: w for w in model.graph.initializer}
     removed: set[str] = set()
@@ -125,23 +159,21 @@ def quantize_weights(source: Path, destination: Path, block_size: int = 64, accu
     return count
 
 
-def build(checkpoint: Path, out_dir: Path, block_size: int = 32, accuracy_level: int = 4) -> None:
+def build(checkpoint: Path, out_dir: Path, block_size: int = DEFAULT_BLOCK_SIZE,
+          accuracy_level: int = 4) -> None:
+    if block_size < 1:
+        raise ValueError(f"block_size must be positive, got {block_size}")
     checkpoint = checkpoint.resolve()
-    for required in ("model.safetensors", "config.json", "model.py", "tokenizer.json", "tokenizer_config.json"):
-        if not (checkpoint / required).is_file():
-            raise FileNotFoundError(f"missing {required} under {checkpoint}")
+    check_checkpoint(checkpoint)
+    onnx = _import("onnx")
     out_dir = out_dir.resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="crivo-onnx-build-") as temp:
         temp_dir = Path(temp)
         fp32 = temp_dir / "model_fp32.onnx"
         quantized = temp_dir / "model_int8.onnx"
         export_fp32(checkpoint, fp32)
         count = quantize_weights(fp32, quantized, block_size, accuracy_level)
-        model = onnx.load(str(quantized))
-        onnx.save_model(model, str(out_dir / "model.onnx"), save_as_external_data=True,
-                        all_tensors_to_one_file=True, location="model.onnx.data", size_threshold=0,
-                        convert_attribute=False)
+        save_artifact(onnx.load(str(quantized)), out_dir)
     for name in ("config.json", "tokenizer.json", "tokenizer_config.json"):
         shutil.copy2(checkpoint / name, out_dir / name)
     print(f"Quantized {count} MatMul weights; wrote {out_dir}")
@@ -153,10 +185,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--block-size", type=int, default=32)
+    parser.add_argument("--block-size", type=int, default=DEFAULT_BLOCK_SIZE)
     parser.add_argument("--accuracy-level", type=int, default=4)
     args = parser.parse_args(argv)
-    build(args.checkpoint, args.out, args.block_size, args.accuracy_level)
+    if args.block_size < 1:
+        parser.error("--block-size must be positive")
+    try:
+        build(args.checkpoint, args.out, args.block_size, args.accuracy_level)
+    except (ImportError, OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 

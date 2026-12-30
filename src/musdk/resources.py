@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -22,8 +23,10 @@ def models_cache_dir() -> Path:
     return base / "models"
 
 
+_TOKEN = re.compile(r"\$MUSDK_(DATA|CONFIGS|EXAMPLES|RECIPES)\b")
+
+
 def expand_recipe_tokens(text: str) -> str:
-    """Replace $MUSDK_DATA, $MUSDK_CONFIGS and $MUSDK_EXAMPLES in recipe JSON text with installed paths."""
-    for name in ("data", "configs", "examples"):
-        text = text.replace(f"$MUSDK_{name.upper()}", json.dumps(str(RESOURCE_DIRS[name]))[1:-1])
-    return text
+    """Replace $MUSDK_DATA, $MUSDK_CONFIGS, $MUSDK_EXAMPLES and $MUSDK_RECIPES in recipe JSON text
+    with installed paths. A longer name such as $MUSDK_DATAFOO is left alone."""
+    return _TOKEN.sub(lambda match: json.dumps(str(RESOURCE_DIRS[match[1].lower()]))[1:-1], text)

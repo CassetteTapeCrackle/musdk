@@ -1,4 +1,6 @@
+import io
 import json
+from urllib.error import HTTPError
 
 import pytest
 
@@ -7,6 +9,7 @@ from musdk.eval.teacher import (
     build_prompt,
     main,
     parse_response,
+    request_teacher,
     validate_record,
     validate_records,
 )
@@ -250,3 +253,94 @@ def test_main_validates_files_and_prints_prompt(tmp_path, capsys):
 
     assert main(["--print-prompt", "--count", "3"]) == 0
     assert "exactly 3 records" in capsys.readouterr().out
+
+
+def test_validate_record_lets_a_later_call_use_an_item_an_earlier_call_created():
+    record = valid_dataset()["requests"][1]
+    record["category"] = "multi_step"
+    record["request"] = "add 'plan trip' then mark it done"
+    record["expected_calls"] = [
+        {"tool": "add_task", "args": {"title": "plan trip"}},
+        {"tool": "complete_task", "args": {"task": 5}},
+    ]
+    assert validate_record(record) == []
+
+    record["expected_calls"][1]["args"]["task"] = 6
+    assert any("task id 6 is not in the state after the earlier calls" in error
+               for error in validate_record(record))
+
+
+def test_prompt_grammar_and_replay_rule():
+    prompt = build_prompt(2)
+    assert "for the to-do list app." in prompt
+    assert "Every due date must be" in prompt
+    assert "date date" not in prompt
+    assert "A later call may use an id or name that an earlier call" in prompt
+
+
+def test_help_names_the_musdk_teacher_command(capsys):
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    assert "usage: musdk teacher" in capsys.readouterr().out
+
+
+def test_request_teacher_reports_a_truncated_http_error_body(monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise HTTPError("http://x", 429, "Too Many Requests", {}, io.BytesIO(b"quota exceeded " + b"x" * 2000))
+
+    monkeypatch.setattr("musdk.eval.teacher.urlopen", fail)
+    with pytest.raises(ValueError, match="HTTP 429 Too Many Requests: quota exceeded") as error:
+        request_teacher("prompt", "http://x", "model", "key")
+    assert len(str(error.value)) < 600
+    assert str(error.value).endswith("...")
+
+
+def generate_args(out, count="4"):
+    return ["--generate", "--count", count, "--out", str(out), "--base-url", "http://x", "--model", "m"]
+
+
+def test_generate_writes_the_dataset_when_the_reply_is_valid(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TEACHER_API_KEY", "key")
+    monkeypatch.setattr("musdk.eval.teacher.request_teacher",
+                        lambda *_args: json.dumps(valid_dataset()))
+    out = tmp_path / "out" / "data.json"
+    assert main(generate_args(out)) == 0
+    assert json.loads(out.read_text(encoding="utf-8")) == valid_dataset()
+    assert not out.with_name("data.json.raw.txt").exists()
+
+
+@pytest.mark.parametrize("reply", [
+    "no json at all",
+    json.dumps({"reference_date": "2026-12-28", "requests": valid_dataset()["requests"][:2]}),
+    json.dumps({**valid_dataset(), "reference_date": "2026-01-01"}),
+])
+def test_generate_keeps_a_rejected_paid_reply_in_a_raw_file(tmp_path, monkeypatch, capsys, reply):
+    monkeypatch.setenv("TEACHER_API_KEY", "key")
+    monkeypatch.setattr("musdk.eval.teacher.request_teacher", lambda *_args: reply)
+    out = tmp_path / "data.json"
+    assert main(generate_args(out)) == 1
+    raw = tmp_path / "data.json.raw.txt"
+    assert raw.read_text(encoding="utf-8") == reply
+    assert not out.exists()
+    assert str(raw) in capsys.readouterr().err
+
+
+def test_generate_keeps_a_reply_that_fails_validation(tmp_path, monkeypatch, capsys):
+    dataset = valid_dataset()
+    dataset["requests"][0]["id"] = ""
+    reply = json.dumps(dataset)
+    monkeypatch.setenv("TEACHER_API_KEY", "key")
+    monkeypatch.setattr("musdk.eval.teacher.request_teacher", lambda *_args: reply)
+    assert main(generate_args(tmp_path / "data.json")) == 1
+    assert (tmp_path / "data.json.raw.txt").read_text(encoding="utf-8") == reply
+
+
+def test_validate_and_generate_refuse_heldout_paths(tmp_path, monkeypatch, capsys):
+    assert main(["--validate", str(tmp_path / "heldout" / "dataset.json")]) == 1
+    assert "refusing heldout path" in capsys.readouterr().err
+    monkeypatch.setenv("TEACHER_API_KEY", "key")
+    calls = []
+    monkeypatch.setattr("musdk.eval.teacher.request_teacher", lambda *_args: calls.append(1) or "")
+    assert main(generate_args(tmp_path / "held-out" / "data.json")) == 1
+    assert "refusing heldout path" in capsys.readouterr().err
+    assert calls == []

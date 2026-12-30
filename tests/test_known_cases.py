@@ -69,3 +69,32 @@ def test_build_known_cases_rejects_invalid_dataset(tmp_path, capsys):
     assert "error:" in capsys.readouterr().err
 
 
+
+
+def test_build_known_cases_rejects_heldout_out_path(tmp_path, capsys):
+    module = _load_script("build_known_cases")
+    source = tmp_path / "batch.json"
+    source.write_text(json.dumps(_dataset(_done_record())), encoding="utf-8")
+    out = tmp_path / "HeldOut" / "known.json"
+
+    assert module.main(["--out", str(out), str(source)]) == 1
+    assert not out.exists()
+    assert "heldout" in capsys.readouterr().err
+
+
+def test_build_known_cases_rejects_heldout_input_path(tmp_path):
+    module = _load_script("build_known_cases")
+
+    assert module.main(["--out", str(tmp_path / "k.json"), str(tmp_path / "heldout" / "b.json")]) == 1
+
+
+def test_build_known_cases_reads_registry_app_names_at_parse_time(tmp_path, monkeypatch):
+    from musdk.contract import registry
+
+    module = _load_script("build_known_cases")
+    source = tmp_path / "batch.json"
+    source.write_text(json.dumps(_dataset(_done_record())), encoding="utf-8")
+    monkeypatch.setattr(registry, "APP_NAMES", ("todo", "late_app"))
+
+    # argparse accepts the late app (choices read dynamically); resolve_app then rejects it, rc 1.
+    assert module.main(["--app", "late_app", "--out", str(tmp_path / "k.json"), str(source)]) == 1

@@ -80,7 +80,8 @@ def test_split_is_deterministic_disjoint_and_holds_out_at_least_one_request():
     assert first == second
     assert len(first) == 2
     assert first <= ids
-    assert laya_export.validation_request_ids({"only"}, 0.1) == {"only"}
+    assert laya_export.validation_request_ids({"only"}, 0.1) == set()
+    assert len(laya_export.validation_request_ids({"a", "b"}, 0.9)) == 1
 
 
 def test_cli_writes_train_and_val_files_from_examples(tmp_path):
@@ -96,3 +97,25 @@ def test_cli_writes_train_and_val_files_from_examples(tmp_path):
 
     assert len(read("train.jsonl")) + len(read("val.jsonl")) == 2
     assert len(read("val.jsonl")) == 1
+
+
+def test_cli_single_request_goes_to_train(tmp_path):
+    input_path = tmp_path / "examples.jsonl"
+    input_path.write_text(json.dumps(choice_example()) + "\n", encoding="utf-8")
+    out_dir = tmp_path / "laya"
+
+    assert laya_export.main(["--input", str(input_path), "--out-dir", str(out_dir)]) == 0
+
+    assert len((out_dir / "train.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+    assert (out_dir / "val.jsonl").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.parametrize("flag", ["--input", "--out-dir"])
+def test_cli_rejects_heldout_paths_case_insensitively(tmp_path, flag):
+    safe = tmp_path / "examples.jsonl"
+    args = {"--input": str(safe), "--out-dir": str(tmp_path / "laya")}
+    args[flag] = str(tmp_path / "HeldOut" / "x")
+
+    with pytest.raises(SystemExit):
+        laya_export.main([item for pair in args.items() for item in pair])
+    assert not (tmp_path / "HeldOut").exists()

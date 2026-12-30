@@ -1,6 +1,6 @@
 """Convert exported decision examples into Laya training rows and a deterministic request split.
 
-Rows follow Laya's `{state, questions, gold}` JSONL format (docs/finetune.md). Choice questions
+Rows follow Laya's `{state, questions, gold}` JSONL format (docs/fine-tuning-guide.md). Choice questions
 match LayaBackend: option labels as criteria with no descriptions. Noul questions omit criteria so
 Laya renders its default false/true options, matching LayaBackend. Gold probabilities are one-hot
 over the teacher's chosen option, keyed by label for choice and "false"/"true" for noul.
@@ -14,6 +14,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
+from musdk.eval.folds import ensure_not_heldout
 from musdk.eval.training_data import load_examples
 
 
@@ -56,7 +57,8 @@ def to_laya_row(example: dict[str, object]) -> dict[str, object]:
 
 def validation_request_ids(request_ids: set[str], val_fraction: float) -> set[str]:
     ordered = sorted(request_ids, key=lambda rid: hashlib.sha256(rid.encode("utf-8")).hexdigest())
-    count = max(1, round(len(ordered) * val_fraction)) if ordered else 0
+    # Keep at least one request in train: a single request goes to train, val stays empty.
+    count = min(max(1, round(len(ordered) * val_fraction)), len(ordered) - 1) if ordered else 0
     return set(ordered[:count])
 
 
@@ -86,6 +88,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 0.0 < args.val_fraction < 1.0:
         parser.error("--val-fraction must be between 0 and 1")
+    try:
+        ensure_not_heldout(args.input)
+        ensure_not_heldout(args.out_dir)
+    except ValueError as error:
+        parser.error(str(error))
 
     examples = load_examples(args.input)
     if not examples:

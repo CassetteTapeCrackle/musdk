@@ -27,7 +27,22 @@ def missing_files(artifact_dir: Path | str, backend: str) -> list[str]:
     if backend not in ARTIFACT_LAYOUTS:
         raise ValueError(f"no artifact layout for backend {backend!r}; known: {', '.join(ARTIFACT_LAYOUTS)}")
     root = Path(artifact_dir)
-    return [name for name in ARTIFACT_LAYOUTS[backend] if not (root / name).is_file()]
+    return [name for name in _expected_files(root, backend) if not (root / name).is_file()]
+
+
+def _expected_files(root: Path, backend: str) -> tuple[str, ...]:
+    """The backend layout; a bekko artifact names its graph in manifest.json ("model_file")."""
+    layout = ARTIFACT_LAYOUTS[backend]
+    if backend != "bekko":
+        return layout
+    try:
+        model_file = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["model_file"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return layout
+    if not isinstance(model_file, str) or not model_file or Path(model_file).is_absolute() \
+            or ".." in Path(model_file).parts:
+        return layout
+    return tuple(model_file if name == "model.onnx" else name for name in layout)
 
 
 def sha256_file(path: Path | str) -> str:

@@ -15,6 +15,8 @@ ValueType = Literal["str", "int", "date"]
 # the app lists those items in App.item_options under the same kind.
 ArgKind = str
 
+MAX_TOOLS = 63  # the backend takes 64 options per question; one is the "none fits" slot
+
 
 @dataclass(frozen=True)
 class Arg:
@@ -22,6 +24,12 @@ class Arg:
     kind: ArgKind
     is_required: bool = True
     value_type: ValueType | None = None
+
+    def __post_init__(self) -> None:
+        if self.value_type not in (None, "str", "int", "date"):
+            raise ValueError(
+                f"argument {self.name!r} has unknown value_type {self.value_type!r}: "
+                "use None, 'str', 'int' or 'date'")
 
 
 def arg_value_type(app: App, arg: Arg) -> ValueType:
@@ -100,3 +108,19 @@ class App(Generic[StateT]):
     snapshot: Callable[[StateT], dict]
     item_options: Mapping[str, Callable[[StateT], list[Option]]]
     hints: LanguageHints = field(default_factory=LanguageHints)
+
+    def __post_init__(self) -> None:
+        names = [tool.name for tool in self.tools]
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        if duplicates:
+            raise ValueError(f"app {self.name!r} has duplicate tool names: {', '.join(duplicates)}")
+        if len(names) > MAX_TOOLS:
+            raise ValueError(
+                f"app {self.name!r} has {len(names)} tools, more than {MAX_TOOLS}: the backend takes "
+                f"64 options per question and one is the 'none fits' slot")
+        for tool in self.tools:
+            for arg in tool.args:
+                if arg.kind not in ("text", "date") and arg.kind not in self.item_options:
+                    raise ValueError(
+                        f"argument {arg.name!r} of tool {tool.name!r} has kind {arg.kind!r}: use 'text', "
+                        f"'date' or a kind listed in item_options ({', '.join(sorted(self.item_options)) or 'none'})")

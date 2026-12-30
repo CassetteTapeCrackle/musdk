@@ -10,10 +10,12 @@ directory appears under its final name.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import shutil
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -24,6 +26,9 @@ from musdk.resources import PACKAGE_DIR, models_cache_dir
 
 MANIFEST_PATH = PACKAGE_DIR / "models" / "manifest.json"
 _CHUNK_BYTES = 1 << 20
+_DOWNLOAD_TIMEOUT_SECONDS = 60
+_DOWNLOAD_RETRIES = 2
+_RETRY_BACKOFF_SECONDS = 1.0
 
 
 class ModelFetchError(ValueError):
@@ -45,6 +50,7 @@ class ModelEntry:
     archive_sha256: str
     url: str | None
     files: dict[str, str]
+    app: str | None = None
 
     @property
     def size(self) -> int:
@@ -54,12 +60,16 @@ class ModelEntry:
 def _entry(raw: dict[str, object]) -> ModelEntry:
     archive = raw["archive"]
     assert isinstance(archive, dict)
+    raw_app = raw.get("app")
+    if raw_app is not None and not isinstance(raw_app, str):
+        raise ModelFetchError(f"{raw.get('name', 'manifest entry')}: app must be a string or null")
     return ModelEntry(
         name=str(raw["name"]), family=str(raw["family"]), backend=str(raw["backend"]),
         description=str(raw["description"]), license=str(raw["license"]),
         license_note=str(raw.get("license_note", "")), calibration=raw.get("calibration"),  # type: ignore[arg-type]
         status=str(raw["status"]), archive_name=str(archive["name"]), archive_size=int(archive["size"]),
         archive_sha256=str(archive["sha256"]), url=archive.get("url"), files=dict(raw["files"]),  # type: ignore[arg-type]
+        app=raw_app,
     )
 
 
@@ -80,34 +90,66 @@ def model_dir(name: str) -> Path:
 
 
 def is_installed(name: str) -> bool:
-    return (model_dir(name) / CHECKSUM_FILE).is_file()
+    """True when the model directory holds its checksum file, its backend layout and every manifest file."""
+    entry = load_manifest().get(name)
+    root = model_dir(name)
+    if entry is None or not (root / CHECKSUM_FILE).is_file() or missing_files(root, entry.backend):
+        return False
+    return all((root / relative).is_file() for relative in entry.files)
 
 
 def verify_files(root: Path, entry: ModelEntry) -> list[str]:
     """Problems with an extracted model directory: layout files, then every manifest checksum."""
-    problems = [f"missing {name}" for name in missing_files(root, entry.backend)]
+    missing_layout = missing_files(root, entry.backend)
+    problems = [f"missing {name}" for name in missing_layout]
     actual = artifact_checksums(root)
-    problems += [f"missing file {name}" for name in sorted(set(entry.files) - set(actual))]
+    problems += [f"missing file {name}" for name in sorted(set(entry.files) - set(actual) - set(missing_layout))]
     problems += [f"unlisted file {name}" for name in sorted(set(actual) - set(entry.files) - {CHECKSUM_FILE})]
     problems += [f"checksum mismatch {name}" for name in sorted(set(entry.files) & set(actual))
                  if entry.files[name] != actual[name]]
     return problems
 
 
-def _download(source: str, target: Path) -> str:
-    """Copy a local archive or stream a URL into target and return its sha256."""
-    digest = hashlib.sha256()
-    if source.startswith(("http://", "https://")):
+def _open_url(source: str, hint_from: bool):
+    """Open a URL with a timeout, retrying transient HTTP 5xx answers."""
+    for attempt in range(_DOWNLOAD_RETRIES + 1):
         try:
-            opener = urllib.request.urlopen(source)
-        except urllib.error.URLError as error:
-            raise ModelFetchError(f"could not download {source}: {error}; if you have the archive, pass --from") from error
+            return urllib.request.urlopen(source, timeout=_DOWNLOAD_TIMEOUT_SECONDS)
+        except urllib.error.HTTPError as error:
+            if error.code >= 500 and attempt < _DOWNLOAD_RETRIES:
+                time.sleep(_RETRY_BACKOFF_SECONDS * (attempt + 1))
+                continue
+            failure: Exception = error
+        except (urllib.error.URLError, TimeoutError) as error:
+            failure = error
+        break
+    hint = "; if you have the archive, pass --from" if hint_from else ""
+    raise ModelFetchError(f"could not download {source}: {failure}{hint}") from failure
+
+
+def _download(source: str, target: Path, hint_from: bool = True) -> str:
+    """Copy a local archive or stream a URL into target and return its sha256.
+
+    hint_from is False when the caller already passed --from, so the error does not suggest it again."""
+    digest = hashlib.sha256()
+    expected: int | None = None
+    if source.startswith(("http://", "https://")):
+        opener = _open_url(source, hint_from)
+        length = opener.headers.get("Content-Length")
+        expected = int(length) if length and length.isdigit() else None
     else:
         opener = Path(source).expanduser().open("rb")
-    with opener as incoming, target.open("wb") as outgoing:
-        while chunk := incoming.read(_CHUNK_BYTES):
-            digest.update(chunk)
-            outgoing.write(chunk)
+    received = 0
+    try:
+        with opener as incoming, target.open("wb") as outgoing:
+            while chunk := incoming.read(_CHUNK_BYTES):
+                digest.update(chunk)
+                outgoing.write(chunk)
+                received += len(chunk)
+    except (http.client.IncompleteRead, TimeoutError) as error:
+        raise ModelFetchError(f"download truncated: {source} stopped after {received} bytes ({error})") from error
+    if expected is not None and received != expected:
+        raise ModelFetchError(f"download truncated: got {received} of {expected} bytes from {source}")
     return digest.hexdigest()
 
 
@@ -136,6 +178,7 @@ def fetch(name: str, source: str | None = None, force: bool = False) -> Path:
         if not problems:
             return destination
         raise ModelFetchError(f"{destination} exists but does not verify ({'; '.join(problems)}); use --force")
+    explicit_source = source is not None
     source = source or entry.url
     if source is None:
         raise ModelFetchError(
@@ -143,7 +186,7 @@ def fetch(name: str, source: str | None = None, force: bool = False) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=f".{name}-") as work:
         archive = Path(work) / entry.archive_name
-        digest = _download(source, archive)
+        digest = _download(source, archive, hint_from=not explicit_source)
         if digest != entry.archive_sha256:
             raise ModelFetchError(f"archive sha256 {digest} does not match the manifest for {name}")
         staged = Path(work) / "model"

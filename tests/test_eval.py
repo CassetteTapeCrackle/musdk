@@ -2,6 +2,8 @@
 
 import copy
 import json
+import subprocess
+import sys
 from datetime import date
 
 import pytest
@@ -14,6 +16,7 @@ from musdk.eval import (
     OracleBackend,
     brier_score,
     evaluate_dataset,
+    evaluate_file,
     evaluate_record,
     expected_calibration_error,
     main,
@@ -170,6 +173,52 @@ def test_validate_rejects_bad_records(mutate, error):
     mutate(dataset)
     with pytest.raises(ValueError, match=error):
         validate_dataset(dataset)
+
+
+def test_validate_lets_step_two_use_an_item_step_one_created():
+    dataset = sample_dataset()
+    dataset["requests"][1] = {
+        "id": "dev-002",
+        "request": "add 'plan trip' then mark it done",
+        "category": "multi_step",
+        "expected_outcome": "done",
+        "expected_calls": [
+            {"tool": "add_task", "args": {"title": "plan trip"}},
+            {"tool": "complete_task", "args": {"task": 5}},
+        ],
+        "expected_pending": None,
+        "expected_ask_for": [],
+    }
+    validate_dataset(dataset)
+
+    dataset["requests"][1]["expected_calls"][1]["args"]["task"] = 6
+    with pytest.raises(ValueError, match="no task with id 6 in the state after the earlier calls"):
+        validate_dataset(dataset)
+
+
+def test_report_has_latency_stats():
+    latency = evaluate_dataset(sample_dataset(), "oracle")["latency"]
+    assert set(latency) == {"decisions", "mean_ms", "p95_ms"}
+    assert latency["decisions"] > 0
+    assert 0.0 <= latency["mean_ms"] <= latency["p95_ms"]
+
+
+def test_evaluate_file_and_cli_refuse_heldout_paths(tmp_path, capsys):
+    with pytest.raises(ValueError, match="heldout"):
+        evaluate_file(tmp_path / "heldout" / "requests.json")
+    assert main(["--file", str(tmp_path / "held-out" / "requests.json"), "--backend", "oracle"]) == 1
+    assert "refusing heldout path" in capsys.readouterr().err
+    known = tmp_path / "heldout" / "known.json"
+    with pytest.raises(ValueError, match="heldout"):
+        evaluate_record(sample_dataset()["requests"][0], OracleBackend(sample_dataset()["requests"][0]),
+                        REFERENCE_DATE, reasoning=True, known_cases=known)
+
+
+def test_python_dash_m_runs_the_eval_cli():
+    completed = subprocess.run([sys.executable, "-m", "musdk.eval", "--help"], capture_output=True,
+                               text=True, check=False)
+    assert completed.returncode == 0, completed.stderr
+    assert "--backend" in completed.stdout
 
 
 def test_validate_checks_pending_known_args_against_candidates():

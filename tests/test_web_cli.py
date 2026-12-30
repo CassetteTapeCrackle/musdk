@@ -54,26 +54,30 @@ def test_choose_backend_request_model_without_backend_when_bekko_absent(tmp_path
 
 def test_choose_web_options_parses_calibration_reasoning_and_known_cases(tmp_path):
     (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
+    known = tmp_path / "known.json"
+    known.write_text("{}", encoding="utf-8")
 
     options = web.choose_web_options([
         "--backend", "bekko", "--model", "models/bekko",
-        "--calibration", "calibration.json", "--reasoning", "--known-cases", "known.json",
+        "--calibration", "calibration.json", "--reasoning", "--known-cases", str(known),
     ], tmp_path)
 
     assert options == web.WebOptions(
-        "bekko", "models/bekko", Path("calibration.json"), True, Path("known.json"))
+        "bekko", "models/bekko", Path("calibration.json"), True, known)
 
 
 def test_choose_web_options_parses_search_and_fuzzy_known_cases(tmp_path):
     (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
+    known = tmp_path / "known.json"
+    known.write_text("{}", encoding="utf-8")
 
     options = web.choose_web_options([
-        "--backend", "bekko", "--known-cases", "known.json",
+        "--backend", "bekko", "--known-cases", str(known),
         "--search", "--fuzzy-known-cases",
     ], tmp_path)
 
     assert options == web.WebOptions(
-        "bekko", None, None, False, Path("known.json"), True, True)
+        "bekko", None, None, False, known, True, True)
 
 
 def test_choose_web_options_parses_app_choice(tmp_path):
@@ -190,3 +194,74 @@ def test_prepare_agent_wraps_search_depth_and_width(monkeypatch):
     agent = web.prepare_agent(web.WebOptions("lexical", search=True, search_depth=2, search_width=4))
     assert isinstance(agent, ReasoningAgent)
     assert (agent.search_depth, agent.search_width) == (2, 4)
+
+
+def test_choose_web_options_host_and_port_default_to_local_and_gradio_port(tmp_path):
+    options = web.choose_web_options(["--lexical"], tmp_path)
+
+    assert (options.host, options.port) == ("127.0.0.1", None)
+    assert web.launch_kwargs(options) == {"server_name": "127.0.0.1"}
+
+
+def test_choose_web_options_parses_host_and_port(tmp_path):
+    options = web.choose_web_options(["--lexical", "--host", "0.0.0.0", "--port", "8080"], tmp_path)
+
+    assert (options.host, options.port) == ("0.0.0.0", 8080)
+    assert web.launch_kwargs(options) == {"server_name": "0.0.0.0", "server_port": 8080}
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "-1", "abc"])
+def test_choose_web_options_rejects_a_bad_port(tmp_path, port):
+    with pytest.raises(SystemExit):
+        web.choose_web_options(["--lexical", "--port", port], tmp_path)
+
+
+def test_known_cases_without_reasoning_or_search_is_an_error(tmp_path, capsys):
+    known = tmp_path / "known.json"
+    known.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        web.choose_web_options(["--lexical", "--known-cases", str(known)], tmp_path)
+
+    assert "--known-cases only works with --reasoning or --search" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", ["--reasoning", "--search"])
+def test_known_cases_is_accepted_with_reasoning_or_search(tmp_path, flag):
+    known = tmp_path / "known.json"
+    known.write_text("{}", encoding="utf-8")
+
+    options = web.choose_web_options(["--lexical", flag, "--known-cases", str(known)], tmp_path)
+
+    assert options.known_cases == known
+
+
+def test_missing_known_cases_file_is_an_error_before_the_agent_is_built(tmp_path, capsys):
+    missing = tmp_path / "missing.json"
+
+    with pytest.raises(SystemExit):
+        web.choose_web_options(["--lexical", "--reasoning", "--known-cases", str(missing)], tmp_path)
+
+    assert f"--known-cases file not found: {missing}" in capsys.readouterr().err
+
+
+def test_persist_chat_session_passes_the_spec_to_save_session(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(web, "save_session", lambda *args, **kwargs: calls.append((args, kwargs)))
+    spec = get_app("table")
+    session = chat.Session(table.STARTING_STATE)
+    path = tmp_path / "session.json"
+
+    web.persist_chat_session(path, session, "table", spec)
+
+    assert calls == [((path, session, "table"), {"app_spec": spec})]
+
+
+def test_prepare_agent_records_the_selected_spec(monkeypatch):
+    monkeypatch.setattr(web, "load_backend", lambda name, model_path=None: LexicalBackend())
+
+    plain = web.prepare_agent(web.WebOptions("lexical", app="table"))
+    reasoning = web.prepare_agent(web.WebOptions("lexical", app="table", reasoning=True))
+
+    assert plain.app_spec is get_app("table")
+    assert reasoning.app_spec is get_app("table")

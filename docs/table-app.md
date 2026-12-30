@@ -10,8 +10,9 @@ used to show that the `App` contract works beyond the to-do list.
 - `TableState` is an immutable dataclass with `columns` and `rows`. Each `Row` has an integer `id`
   and a tuple of cell values aligned with the columns.
 - `run(state, tool_name, args)` checks the tool and arguments, returns a new state, and raises
-  `AppError` for bad calls. `simulate` is the same function, so trying a call on a copy leaves the
-  original state untouched.
+  `AppError` for bad calls. It is pure (no database or file writes), which is what a connector must
+  be because the reasoning layer runs it speculatively. `simulate` is the same function, so trying a
+  call on a copy leaves the original state untouched.
 - `TableState.snapshot()` returns plain JSON-ready data with columns and rows. The snapshot is what
   the model input and logs see. `state_from_snapshot()` rebuilds the typed state.
 - `row_options` and `column_options` supply the finite option lists for the `row` and `column`
@@ -66,6 +67,15 @@ musdk calibrate --app table --file "$(musdk resources data)/table/requests.json"
 
 The table app has no teacher batches or fine-tuned model of its own. It stops at adaptation tier 2
 in [sdk-guide.md](sdk-guide.md): a general backend with calibration fitted on its dev set.
+
+The lexical baseline is a word-overlap check and solves 0 of the 14 requests. For Tier 1 or Tier 2
+calibration on CPU without PyTorch, fetch one of the two general base ONNX starters published on
+`v0.1.0a2` (`laya-base-onnx-int8`, Apache-2.0, or `crivo-68m-base-onnx-int8`, CC-BY-NC-4.0) and
+calibrate it on `$DATA/table/requests.json` ([models.md](models.md)). Do not use the two `v0.1.0a1`
+`v2` ONNX models (`laya-v2-pruned2-onnx-int8`, `crivo-68m-v2-onnx-int8`): those are fine-tuned for
+the `todo` app only. For Tier 3, fine-tune a base model (`convaiinnovations/laya` or
+`tardellirs/crivo-68m`) on table data, then calibrate and gate it
+([fine-tuning-guide.md](fine-tuning-guide.md)).
 
 Run the tests for the table app from a checkout:
 

@@ -13,10 +13,13 @@ import re
 import sys
 from datetime import date
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from musdk.contract.registry import APP_NAMES, AppSpec, get_app, resolve_app
+from musdk.contract import registry
+from musdk.contract.registry import AppSpec, get_app, resolve_app
 from musdk.contract.schema import AppError, Arg, Tool
+from musdk.eval.folds import ensure_not_heldout
 from musdk.runtime.compiler import value_options
 from musdk.runtime.dates import date_candidates
 
@@ -58,7 +61,7 @@ def build_prompt(count: int, app: AppSpec | str | None = None) -> str:
     reference_rule = "Reference date: 2026-12-28 (Monday)."
     if _arg_names_by_kind(spec).get("date"):
         reference_rule += " Resolve every relative date in a request against this date."
-    return f"""You generate labelled user requests for a {spec.app.name} app.
+    return f"""You generate labelled user requests for the {spec.app.name} app.
 
 App tools:
 {tools}
@@ -81,7 +84,7 @@ Rules for each record:
   - impossible with expected_outcome "decline": expected_calls [], expected_pending null, expected_ask_for [].
 - expected_calls and expected_pending args use the exact argument names and types listed for the tool above. {arg_rules}
 {extra_rules}
-- Every expected_calls sequence must replay successfully in order from STARTING_STATE with {spec.name}.run.
+- Every expected_calls sequence must replay successfully in order from STARTING_STATE with {spec.name}.run. A later call may use an id or name that an earlier call in the same sequence created.
 - notes is an optional short string.
 - Cover a realistic mix of the four categories, tool risks and arguments.
 
@@ -135,7 +138,7 @@ def _date_rule(spec: AppSpec) -> str:
     names = _arg_names_by_kind(spec).get("date")
     if not names:
         return ""
-    subject = f"{names[0]} date" if len(names) == 1 else f"date argument ({', '.join(names)})"
+    subject = (names[0] if "date" in names[0] else f"{names[0]} date") if len(names) == 1 else f"date argument ({', '.join(names)})"
     return (
         f"- Every {subject} must be one that date_candidates(request, 2026-12-28) returns for that "
         'request. Write dates in forms the parser reads: weekday names, today, tonight, tomorrow, '
@@ -173,6 +176,11 @@ def _format_arg(arg: Arg) -> str:
 def parse_response(text: str, app: AppSpec | str | None = None) -> list[dict]:
     """Extract the requests list from a teacher reply containing a JSON array or an object with requests."""
     resolve_app(app)
+    return _extract_payload(text)[0]
+
+
+def _extract_payload(text: str) -> tuple[list[dict], object]:
+    """The requests list of a teacher reply and the JSON value that held it."""
     decoder = json.JSONDecoder()
     index = 0
     saw_wrong_shape = False
@@ -187,7 +195,7 @@ def parse_response(text: str, app: AppSpec | str | None = None) -> list[dict]:
             continue
         requests = _requests_from_payload(payload)
         if requests is not None:
-            return requests
+            return requests, payload
         saw_wrong_shape = True
         index = end
     if saw_wrong_shape:
@@ -250,14 +258,11 @@ def validate_record(
         ask_for = []
     elif len(set(ask_for)) != len(ask_for):
         errors.append("expected_ask_for: must not repeat argument names")
-    call_errors, calls_to_replay = _validate_calls(expected_calls, request_text, reference_date, spec)
-    errors += call_errors
+    errors += _validate_calls(expected_calls, request_text, reference_date, spec)
     if is_category_valid:
         errors += _validate_category_rules(
             category, expected_calls, expected_pending, pending_tool, pending_args, ask_for
         )
-    if calls_to_replay is not None:
-        errors += _replay_calls(calls_to_replay, spec)
     return errors
 
 
@@ -311,9 +316,12 @@ def _validate_category_rules(
 
 def _validate_calls(
     calls: list[object], request_text: str | None, reference_date: date, spec: AppSpec
-) -> tuple[list[str], list[tuple[Tool, dict[str, object]]] | None]:
+) -> list[str]:
+    """Validate each call against the state the earlier calls left, so a later call may use an item an
+    earlier one created. A call that fails validation or replay ends the replay."""
     errors: list[str] = []
-    calls_to_replay: list[tuple[Tool, dict[str, object]]] = []
+    state = spec.starting_state
+    is_replaying = True
     for index, call in enumerate(calls):
         label = f"expected_calls[{index}]"
         if not isinstance(call, dict):
@@ -332,15 +340,19 @@ def _validate_calls(
             continue
         tool = spec.tools_by_name[tool_name]
         call_errors = _validate_args(
-            tool, args, label, request_text, reference_date, spec, require_required=True
+            tool, args, label, request_text, reference_date, spec, state, require_required=True,
+            state_name="STARTING_STATE" if index == 0 else "the state after the earlier calls",
         )
         if call_errors:
             errors += call_errors
+            is_replaying = False
             continue
-        calls_to_replay.append((tool, args))
-    if errors:
-        return errors, None
-    return [], calls_to_replay
+        if is_replaying:
+            state, replay_error = _replay_call(state, tool, args, index, spec)
+            if replay_error:
+                errors.append(replay_error)
+                is_replaying = False
+    return errors
 
 
 def _validate_pending(
@@ -360,7 +372,8 @@ def _validate_pending(
     if not isinstance(args, dict):
         return ["expected_pending.args: must be a JSON object"], tool, {}
     errors = _validate_args(
-        tool, args, "expected_pending", request_text, reference_date, spec, require_required=False
+        tool, args, "expected_pending", request_text, reference_date, spec, spec.starting_state,
+        require_required=False
     )
     return errors, tool, args
 
@@ -372,8 +385,10 @@ def _validate_args(
     request_text: str | None,
     reference_date: date,
     spec: AppSpec,
+    state: object,
     *,
     require_required: bool,
+    state_name: str = "STARTING_STATE",
 ) -> list[str]:
     errors: list[str] = []
     allowed_names = {arg.name for arg in tool.args}
@@ -386,23 +401,25 @@ def _validate_args(
                 errors.append(f"{label}.args: missing required argument {arg.name!r}")
             continue
         errors += _validate_arg_value(
-            arg, args[arg.name], f"{label}.args.{arg.name}", request_text, reference_date, spec
+            arg, args[arg.name], f"{label}.args.{arg.name}", request_text, reference_date, spec, state,
+            state_name,
         )
     return errors
 
 
 def _validate_arg_value(
-    arg: Arg, value: object, label: str, request_text: str | None, reference_date: date, spec: AppSpec
+    arg: Arg, value: object, label: str, request_text: str | None, reference_date: date, spec: AppSpec,
+    state: object, state_name: str,
 ) -> list[str]:
     if arg.kind in spec.app.item_options:
-        return _validate_item_value(spec, arg.kind, value, label)
+        return _validate_item_value(spec, arg.kind, value, label, state, state_name)
     if arg.kind == "text":
         if not isinstance(value, str) or not value.strip():
             return [f"{label}: must be a non-empty string"]
         if value != value.strip():
             return [f"{label}: text {value!r} must not have leading or trailing whitespace"]
         if request_text is not None:
-            offered = value_options(arg, request_text, spec.starting_state, reference_date,
+            offered = value_options(arg, request_text, state, reference_date,
                                     spec.app.item_options, spec.app.hints)
             if value not in [text for _, text in offered]:
                 return [f"{label}: {arg.name} {value!r} is not offered by quoted(request) or phrases(request)"]
@@ -422,13 +439,14 @@ def _validate_arg_value(
     return [f"{label}: unsupported argument kind {arg.kind!r}"]
 
 
-def _validate_item_value(spec: AppSpec, kind: str, value: object, label: str) -> list[str]:
-    values = spec.item_values(kind, spec.starting_state)
+def _validate_item_value(spec: AppSpec, kind: str, value: object, label: str, state: object,
+                         state_name: str) -> list[str]:
+    values = spec.item_values(kind, state)
     if values and type(value) is not type(values[0]):
         return [f"{label}: must be {_item_value_phrase(kind, values[0])}"]
     if value not in values:
         item = f"{kind} id {value}" if _is_int(value) else f"{kind} {value!r}"
-        return [f"{label}: {item} is not in STARTING_STATE"]
+        return [f"{label}: {item} is not in {state_name}"]
     return []
 
 
@@ -440,22 +458,17 @@ def _item_value_phrase(kind: str, sample: object) -> str:
     return f"a {type(sample).__name__} {kind} value"
 
 
-def _replay_calls(calls: list[tuple[Tool, dict[str, object]]], spec: AppSpec) -> list[str]:
-    errors: list[str] = []
-    state = spec.starting_state
-    for index, (tool, args) in enumerate(calls):
-        converted: dict[str, object] = {}
-        for arg in tool.args:
-            if arg.name not in args:
-                continue
-            value = args[arg.name]
-            converted[arg.name] = date.fromisoformat(value) if arg.kind == "date" else value
-        try:
-            state = spec.app.run(state, tool.name, converted)
-        except AppError as error:
-            errors.append(f"expected_calls[{index}]: replay failed: {error}")
-            break
-    return errors
+def _replay_call(
+    state: object, tool: Tool, args: dict[str, object], index: int, spec: AppSpec
+) -> tuple[object, str | None]:
+    converted = {
+        arg.name: date.fromisoformat(args[arg.name]) if arg.kind == "date" else args[arg.name]
+        for arg in tool.args if arg.name in args
+    }
+    try:
+        return spec.app.run(state, tool.name, converted), None
+    except AppError as error:
+        return state, f"expected_calls[{index}]: replay failed: {error}"
 
 
 def validate_records(dataset: object, app: AppSpec | str | None = None) -> list[str]:
@@ -485,6 +498,16 @@ def validate_records(dataset: object, app: AppSpec | str | None = None) -> list[
     return errors
 
 
+def _error_body(error: HTTPError, limit: int = 500) -> str:
+    try:
+        body = error.read().decode("utf-8", errors="replace").strip()
+    except OSError:
+        return "(no response body)"
+    if len(body) > limit:
+        body = body[:limit].rstrip() + "..."
+    return body or "(empty response body)"
+
+
 def request_teacher(prompt: str, base_url: str, model: str, api_key: str) -> str:
     """Call an OpenAI-compatible chat completions endpoint and return the assistant text."""
     url = base_url.rstrip("/") + "/chat/completions"
@@ -495,8 +518,11 @@ def request_teacher(prompt: str, base_url: str, model: str, api_key: str) -> str
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         method="POST",
     )
-    with urlopen(http_request, timeout=120) as response:
-        payload = json.loads(response.read().decode("utf-8"))
+    try:
+        with urlopen(http_request, timeout=120) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as error:
+        raise ValueError(f"HTTP {error.code} {error.reason}: {_error_body(error)}") from error
     try:
         content = payload["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as error:
@@ -506,9 +532,15 @@ def request_teacher(prompt: str, base_url: str, model: str, api_key: str) -> str
     return content
 
 
+def __getattr__(name: str) -> object:
+    if name == "APP_NAMES":  # read live: apps registered after import still appear
+        return registry.APP_NAMES
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate and validate teacher request data for an app.")
-    parser.add_argument("--app", choices=APP_NAMES, default="todo", help="app to generate data for")
+    parser = argparse.ArgumentParser(prog="musdk teacher", description="Generate and validate teacher request data for an app.")
+    parser.add_argument("--app", choices=registry.APP_NAMES, default="todo", help="app to generate data for")
     actions = parser.add_mutually_exclusive_group(required=True)
     actions.add_argument("--print-prompt", action="store_true", help="print the teacher prompt")
     actions.add_argument("--validate", type=Path, metavar="PATH", help="validate a labelled JSON dataset")
@@ -531,9 +563,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run_validate(path: Path, spec: AppSpec) -> int:
     try:
-        with path.open(encoding="utf-8") as file:
+        with ensure_not_heldout(path).open(encoding="utf-8") as file:
             dataset = json.load(file)
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, ValueError) as error:
         print(f"error: cannot read {path}: {error}", file=sys.stderr)
         return 1
     errors = validate_records(dataset, app=spec)
@@ -552,31 +584,56 @@ def _run_generate(args: argparse.Namespace, parser: argparse.ArgumentParser, spe
     ]
     if missing:
         parser.error("--generate requires " + ", ".join(missing))
+    try:
+        out = ensure_not_heldout(args.out)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     api_key = os.environ.get("TEACHER_API_KEY")
     if not api_key:
         print("error: TEACHER_API_KEY is not set", file=sys.stderr)
         return 1
     try:
         content = request_teacher(build_prompt(args.count, spec), args.base_url, args.model, api_key)
-        requests = parse_response(content, spec)
     except (OSError, ValueError, TypeError) as error:
         print(f"error: teacher request failed: {error}", file=sys.stderr)
         return 1
-    if len(requests) != args.count:
-        print(f"error: teacher returned {len(requests)} requests, expected {args.count}", file=sys.stderr)
+    problems = _generate_problems(content, args.count, spec)
+    if problems:
+        raw_path = _save_raw_reply(out, content)
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        print(f"error: teacher reply rejected; raw reply saved to {raw_path}", file=sys.stderr)
         return 1
+    requests = parse_response(content, spec)
     dataset = {"reference_date": REFERENCE_DATE.isoformat(), "requests": requests}
-    errors = validate_records(dataset, app=spec)
-    if errors:
-        for error in errors:
-            print(error, file=sys.stderr)
-        return 1
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with args.out.open("w", encoding="utf-8") as file:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8") as file:
         json.dump(dataset, file, indent=2)
         file.write("\n")
-    print(f"Wrote {len(requests)} requests to {args.out}")
+    print(f"Wrote {len(requests)} requests to {out}")
     return 0
+
+
+def _generate_problems(content: str, count: int, spec: AppSpec) -> list[str]:
+    """Every reason a teacher reply cannot be written as a dataset, empty when it can."""
+    try:
+        requests, payload = _extract_payload(content)
+    except ValueError as error:
+        return [f"error: teacher request failed: {error}"]
+    expected_date = REFERENCE_DATE.isoformat()
+    if isinstance(payload, dict) and payload.get("reference_date", expected_date) != expected_date:
+        return [f"error: teacher reference_date {payload['reference_date']!r} is not {expected_date!r}"]
+    if len(requests) != count:
+        return [f"error: teacher returned {len(requests)} requests, expected {count}"]
+    return validate_records({"reference_date": REFERENCE_DATE.isoformat(), "requests": requests}, app=spec)
+
+
+def _save_raw_reply(out: Path, content: str) -> Path:
+    raw_path = out.with_name(out.name + ".raw.txt")
+    raw_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_path.write_text(content, encoding="utf-8")
+    return raw_path
 
 
 if __name__ == "__main__":

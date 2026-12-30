@@ -7,8 +7,23 @@ reference implementation. Every command runs from an installed `musdk`.
 
 Generated artifacts (teacher batches, rows, checkpoints, run reports) stay out of version control:
 keep them in folders such as `data/train/`, `runs/` and `models/` and ignore them. Steps that touch
-torch (fine-tuning, ONNX builds) need the `onnx` extra and a machine that can train: a GPU, or an
-Apple Silicon Mac with `--device mps`.
+torch need extras and a machine that can train: a GPU, or an Apple Silicon Mac with `--device mps`.
+`pip install "musdk-ai[train]"` covers everything here (the `laya` package, torch, transformers,
+huggingface-hub, onnx). Narrower sets: `[laya]` (the Laya backend and `finetune_laya`), `[onnx]`
+(`musdk build-onnx` only), `[gliner2]` (the GLiNER2 backend), `[model]` (run ONNX artifacts).
+The base checkpoints come from Hugging Face: `convaiinnovations/laya` (Apache-2.0) and
+`tardellirs/crivo-68m` (CC-BY-NC-4.0). Download them once, for example:
+
+```sh
+python -c "from huggingface_hub import snapshot_download; snapshot_download('convaiinnovations/laya', local_dir='models/laya-base')"
+python -c "from huggingface_hub import snapshot_download; snapshot_download('tardellirs/crivo-68m', local_dir='models/crivo-base')"
+```
+
+`musdk models` publishes four ONNX artifacts ([models.md](models.md)): two general base starters on
+`v0.1.0a2` (`laya-base-onnx-int8`, Apache-2.0, and `crivo-68m-base-onnx-int8`, CC-BY-NC-4.0) for
+Tier 1 and Tier 2 calibration on any new app, and two `todo`-only example fine-tunes on `v0.1.0a1`
+(`laya-v2-pruned2-onnx-int8`, `crivo-68m-v2-onnx-int8`). Tier 3 fine-tuning starts from the Hugging
+Face PyTorch checkpoints above.
 
 ```sh
 DATA="$(musdk resources data)"
@@ -22,7 +37,7 @@ DATA="$(musdk resources data)"
 4. Oracle trajectory export to decision examples: `musdk/eval/training_data.py` (`musdk export`).
 5. Model row formats: `musdk/tools/export_laya_training.py`, `musdk/tools/export_crivo_training.py`.
 6. Balanced and hard mixes: `musdk/tools/build_training_mix.py`.
-7. Fine-tuning: `musdk/tools/finetune_laya.py` and `musdk/tools/finetune_laya_stages.py`. Crivo has no bundled trainer.
+7. Fine-tuning: `musdk/tools/finetune_laya.py`, `musdk/tools/finetune_laya_stages.py` and `musdk/tools/finetune_crivo.py`.
 8. Calibration and risk thresholds: `musdk calibrate` (`musdk/eval/calibration.py`).
 9. Reasoning and known cases: `musdk/runtime/reasoning.py`, `musdk/tools/build_known_cases.py`.
 10. Evaluation, folds and promotion: `musdk/eval/`, `musdk/eval/folds.py`, `musdk/tools/promotion_gate.py`.
@@ -32,9 +47,11 @@ app and any registered model adapter:
 
     check -> export -> known-cases -> mix -> rows -> train -> calibrate -> eval -> gate -> build-onnx
 
-The `rows` and `train` stages call the model adapter named by the recipe's `model_adapter`. A Crivo
-recipe sets `train.command` because there is no bundled Crivo trainer; a missing command is a clean
-stage error and the provenance is still written.
+The `rows` and `train` stages call the model adapter named by the recipe's `model_adapter`. Both
+families have a bundled trainer (`finetune_laya` / `finetune_laya_stages` for Laya, `finetune_crivo`
+for Crivo) and forward optional training keys from `train.*`. Both adapters also accept an explicit
+`train.command` override to run any other trainer; missing training keys are a clean stage error and
+the provenance is still written.
 
 ## 1. App contract
 
@@ -42,11 +59,15 @@ stage error and the provenance is still written.
 
 - `App(name, description, tools, run, snapshot, item_options)`.
 - `Tool(name, description, risk, args)` with `risk` in `add`, `edit`, `delete`.
-- `Arg(name, kind, is_required)`. Default `is_required` is true.
+- `Arg(name, kind, is_required, value_type)`. Default `is_required` is true. `kind` is `text`,
+  `date` or an item kind; there is no number, boolean or enum kind.
 - `Option` is a `(label, value)` pair. `item_options` maps each state item kind to a function that
   returns the options for that kind.
 - `run(state, tool_name, args)` returns a new immutable state and raises `AppError` on a bad call,
-  so trying a call on a copy leaves the original state untouched.
+  so trying a call on a copy leaves the original state untouched. That holds only if `run` is
+  pure: no database, API or file writes. The reasoning layer calls it speculatively (split, replay,
+  search), and the state must be `copy.deepcopy`-able with a JSON-serializable `snapshot`.
+  See [sdk-guide.md](sdk-guide.md) sections 2 and 11.
 
 The to-do app (`musdk/apps/todo/`) has 7 tools: `add_task` (risk `add`, required `title`, optional
 `due`), `complete_task`, `reopen_task`, `rename_task`, `set_due_date`, `clear_due_date` and
@@ -59,7 +80,8 @@ question plus `not specified in the request`:
 - `date` options come from `musdk/runtime/dates.py`.
 - Item kinds (`task`, `row`, `column`, ...) come from the app's `item_options`.
 - Option lists are capped at 63 plus the not-specified option, because backends take at most 64
-  options. A required argument with no offered options is missing, so the agent asks instead of
+  options. For the same reason an app has at most 63 tools, and items past the 63rd of a kind are
+  never offered. Laya reads 512 tokens, so a large state also loses `done_so_far` and option text. A required argument with no offered options is missing, so the agent asks instead of
   inventing a value.
 
 ## 2. Teacher prompt and validation
@@ -180,7 +202,11 @@ maps each option label to itself and `target` is a one-hot list, noul `criteria`
 ## 5. Balanced and hard mixes
 
 `musdk/tools/build_training_mix.py` builds a deterministic, deduplicated mix from decision-example
-files. It refuses any path containing `heldout`. Defaults:
+files. Like the row exporters (`export_laya_training`, `export_crivo_training`), the fine-tune
+scripts (`finetune_laya`, `finetune_laya_stages`, `finetune_crivo`) and the library eval helpers, it
+enforces `ensure_not_heldout` and refuses any path that names or resolves into a `heldout` or
+`held-out` folder.
+Defaults:
 
 - Equal category weights across `complete_single`, `multi_step`, `missing_value` and `impossible`.
   The largest category is downsampled to the smallest category's request count.
@@ -227,7 +253,24 @@ python -m musdk.tools.finetune_laya_stages \
 ```
 
 Calibration configs under `musdk/configs/` store temperatures and risk thresholds only, not
-optimizer settings (see the README in that folder).
+optimizer settings (see the README in that folder). A recipe with `model_adapter: "laya"` forwards
+optional keys (`epochs`, `encoder_lr`, `head_lr`, `eval_data`, `micro_batch`, `grad_accum`,
+`eval_batch`, `loss`, `seed`, `max_len`, `head_max_len`, or `stage2_data` with `epochs1`,
+`epochs2`, `lr1`, `lr2`), and also accepts an explicit `train.command` override.
+
+### Crivo
+
+`musdk/tools/finetune_crivo.py` fine-tunes a Crivo checkpoint on the rows `export_crivo_training`
+wrote. It needs the `train` extra.
+
+```sh
+python -m musdk.tools.finetune_crivo --data data/train/todo/crivo/train.jsonl \
+  --base models/crivo-base --out models/finetuned/crivo-candidate --device mps
+```
+
+`--eval-data`, `--epochs`, `--batch-size`, `--lr` and `--seed` are optional (`--help` lists the
+defaults). A recipe with `model_adapter: "crivo"` builds this command from `train.data`,
+`train.base` and `train.out`, or runs `train.command` when you set one.
 
 ## 7. Calibration and risk thresholds
 
@@ -258,10 +301,12 @@ The output file is a valid `--calibration` input for `eval` and `serve`.
 `musdk/runtime/reasoning.py` wraps the base `Agent` in `ReasoningAgent`.
 
 Known cases are built by `musdk known-cases` from records with `expected_outcome` `done` and
-non-empty expected calls. The store maps normalised request text to a call list.
+non-empty expected calls. The store maps normalised request text to a call list. Build it from your
+training batches, never from the dev or stress set you score: the answers are then already in the
+store (the bundled `examples/known_cases/*.json` come from dev sets and say so).
 
 ```sh
-musdk known-cases --app todo --file data/train/todo/batch_01.json --out models/todo/known_cases.json
+musdk known-cases --app todo --file data/train/todo/batch_01.json --out models/finetuned/known_cases.json
 ```
 
 Lookup rules:
@@ -272,17 +317,20 @@ Lookup rules:
 - Fuzzy match is opt-in (`--fuzzy-known-cases`). It requires matching action cues, a content-word
   Jaccard of at least 0.75, a `SequenceMatcher` ratio of at least `0.88` and a margin of `0.05` over
   the runner-up, and it applies the same evidence gate. Ambiguous ties fall through.
-- A replay failure returns control to the normal agent without changing state.
+- A replay failure returns control to the normal agent without changing state, as long as the app's
+  `run` is pure (no database, API or file writes). Replays run on a `copy.deepcopy` of the state.
 
 Compound requests are split only on explicit clause boundaries outside quotes. A pronoun in a later
 clause is rewritten with the last touched item's name (name plus id when names repeat). A leading
 clause that only names an item supplies context. If a split clause does not finish, the whole
-request is retried, and a fallback ending in ask or decline commits no calls or state changes.
+request is retried, and a fallback ending in ask or decline commits no calls or state changes in the
+in-memory state. Every call the agent returns has already run through `app.run`, so an app with real
+side effects commits `result.calls` itself after the run ([sdk-guide.md](sdk-guide.md) section 11).
 
 Search (`--search`) runs when the base agent is stuck because no tool clearly wins or the app
 rejects a call. It takes the top `search_width` tool candidates (default 3), fills arguments,
 enforces the risk gate, skips repeats, missing or uncertain calls and no-op transitions, simulates
-on copies of the state and scores each result with the done head. With `search_depth` 1 (default) it
+on copies of the state (so `app.run` must be pure) and scores each result with the done head. With `search_depth` 1 (default) it
 adopts the best one-step plan passing `done_at`; deeper search uses a beam of width `search_width`.
 Search is bounded at `search_depth * search_width * search_width` simulated calls and never asks the
 user to confirm a candidate.
@@ -299,9 +347,13 @@ each closed question from the labels.
 ```sh
 musdk eval --app todo --file "$DATA/todo/dev/requests.json" --backend laya \
   --model models/finetuned/laya-candidate --calibration runs/candidate/calibration.json \
-  --reasoning --search --known-cases models/todo/known_cases.json --fuzzy-known-cases \
-  --split validation --out runs/candidate/eval-dev.json
+  --reasoning --search --known-cases models/finetuned/known_cases.json --fuzzy-known-cases \
+  --split dev --out runs/candidate/eval-dev.json
 ```
+
+`--split NAME` stores the name in the report, and `musdk gate` reads it. Without `--split` a report
+counts as the primary split `validation`. Score the stress set (or a `validation` fold) the same way
+with `--split stress`: the gate needs one of them.
 
 Bundled datasets (`musdk resources data`): `todo/dev/requests.json` (50 requests),
 `requests_wide.json` (147), `requests_wider.json` (294), `todo/stress/requests.json` (32),
@@ -314,18 +366,25 @@ scores do not estimate performance on unseen requests.
 `musdk gate` (`musdk/tools/promotion_gate.py`) compares a champion report and a candidate report.
 A report holds a `records` list or a `splits` map. The rules:
 
-- Both reports hold the same request ids for each split.
-- Wrong actions may not increase on any split.
-- On validation and stress splits, success may drop by at most one request. A claimed win needs at
-  least one primary split improving by at least 2 percentage points (strict mode).
-- Category floors may not drop for `impossible` decline rate, `missing_value` ask rate or
-  `complete_single` task success rate.
-- Calibration metrics `ece` and `brier`, when present, may not be worse by more than `0.01`.
-- Latency metrics, when present, must stay within 1.2 times the champion value. Disk and memory
-  metrics may not increase.
-- Both reports need at least one primary split (`validation` or `stress`).
-- Compression mode (`--mode compression`, or `--max-accuracy-drop N`) allows a bounded accuracy drop
-  when a disk, latency or memory metric improves.
+- Both reports hold the same splits, and gated splits hold the same request ids.
+- Both reports need at least one primary split (`validation` or `stress`). When a primary split is
+  present, a `dev` split is reported in the gate details without blocking the gate.
+- On gated splits, wrong actions may not increase.
+- On gated splits, category floors may not drop: `impossible` decline rate, `missing_value` ask
+  rate and `complete_single` task success rate. In compression mode, the `complete_single` floor
+  honors the same bounded request drop as task success so a candidate within its drop budget does
+  not fail spuriously on `complete_single`; `impossible` decline and `missing_value` ask safety
+  floors still cannot drop.
+- On a primary split (`validation` or `stress`), task success may drop by at most one request
+  (two in compression mode, or N with `--max-accuracy-drop`).
+- Strict mode needs at least one primary split to improve by 2 percentage points.
+- Calibration metrics `ece` and `brier` may not be worse by more than `0.01`, and latency metrics
+  must stay within 1.2 times the champion value. Disk and memory metrics may not increase. A metric
+  that only one report holds fails the split. `musdk eval` does not write these metrics.
+- Compression mode (`--mode compression`, or `--max-accuracy-drop N`) allows the bounded drop only
+  when a disk, latency or memory metric improved. `eval` writes none of them, so add the numbers
+  to both reports yourself (`disk_mb`, `latency_ms`, `peak_rss_mb`, top level or per split) before
+  gating, or the gate fails with "requires a real improvement".
 
 ## 10. Put it together
 

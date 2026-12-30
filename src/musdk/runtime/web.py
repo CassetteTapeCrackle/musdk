@@ -1,6 +1,6 @@
 """Chat demo of a registered app, on this machine only: python -m musdk.runtime.web [--lexical]
 
-Optional --backend NAME and --model PATH choose any backend from backends.registry. Without them the
+Optional --host (default 127.0.0.1) and --port choose where the demo listens. Optional --backend NAME and --model PATH choose any backend from backends.registry. Without them the
 demo uses bekko-v0-17m from the musdk model cache when its manifest exists, otherwise the lexical fallback. Optional
 --calibration FILE, --reasoning, --known-cases PATH, --search, --search-depth, --search-width and
 --fuzzy-known-cases enable calibration and the reasoning layer. Optional --session-file PATH keeps
@@ -45,6 +45,8 @@ class WebOptions:
     search_depth: int = 1
     search_width: int = 3
     session_file: Path | None = None
+    host: str = "127.0.0.1"
+    port: int | None = None
 
 
 def choose_web_options(argv: list[str], model_dir: Path = MODEL_DIR) -> WebOptions:
@@ -68,7 +70,17 @@ def choose_web_options(argv: list[str], model_dir: Path = MODEL_DIR) -> WebOptio
                         help="use fuzzy matching for --known-cases instead of exact matching")
     parser.add_argument("--session-file", type=Path,
                         help="JSON session file to keep chat state across restarts")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="interface to listen on (default: 127.0.0.1, this machine only)")
+    parser.add_argument("--port", type=int, help="port to listen on (default: the first free port from 7860)")
     args = parser.parse_args(argv)
+    if args.port is not None and not 0 < args.port < 65536:
+        parser.error(f"--port must be between 1 and 65535, got {args.port}")
+    if args.known_cases is not None:
+        if not (args.reasoning or args.search):
+            parser.error("--known-cases only works with --reasoning or --search")
+        if not args.known_cases.is_file():
+            parser.error(f"--known-cases file not found: {args.known_cases}")
     if args.lexical and args.backend:
         parser.error("--lexical cannot be combined with --backend")
     if args.lexical:
@@ -83,7 +95,8 @@ def choose_web_options(argv: list[str], model_dir: Path = MODEL_DIR) -> WebOptio
         name, model_path = "lexical", None
     return WebOptions(name, model_path, args.calibration, args.reasoning, args.known_cases,
                       args.search, args.fuzzy_known_cases, args.app,
-                      args.search_depth, args.search_width, args.session_file)
+                      args.search_depth, args.search_width, args.session_file,
+                      args.host, args.port)
 
 
 def choose_backend_request(argv: list[str], model_dir: Path = MODEL_DIR) -> tuple[str, str | None]:
@@ -110,6 +123,7 @@ def prepare_agent(options: WebOptions) -> Agent | ReasoningAgent:
             settings = Settings(act_at={**Settings().act_at, **thresholds})
     spec = get_app(options.app)
     agent = Agent(spec.app, backend, settings)
+    agent.app_spec = spec
     if not options.reasoning and not options.search:
         return agent
     store = (KnownCaseStore(options.known_cases, fuzzy=options.fuzzy_known_cases)
@@ -117,8 +131,10 @@ def prepare_agent(options: WebOptions) -> Agent | ReasoningAgent:
     search_options = {}
     if options.search_depth != 1 or options.search_width != 3:
         search_options = {"search_depth": options.search_depth, "search_width": options.search_width}
-    return ReasoningAgent(agent, app=spec.app, known_cases=store, split=True, search=options.search,
-                          **search_options)
+    reasoning = ReasoningAgent(agent, app=spec.app, known_cases=store, split=True,
+                               search=options.search, **search_options)
+    reasoning.app_spec = spec
+    return reasoning
 
 
 def _registered_specs() -> list[AppSpec]:
@@ -126,24 +142,38 @@ def _registered_specs() -> list[AppSpec]:
 
 
 def state_rows(state: object, app_spec: AppSpec | None = None) -> list[list[str]]:
-    """The rows the demo shows for state; without app_spec, the registered app whose state type matches."""
-    spec = app_spec or next((spec for spec in _registered_specs()
-                             if type(spec.starting_state) is type(state)), None)
-    if spec is None:
+    """The rows the demo shows for state; without app_spec, the one registered app whose state type matches."""
+    if app_spec is not None:
+        return app_spec.view_state(state)[1]
+    matches = [spec for spec in _registered_specs() if type(spec.starting_state) is type(state)]
+    if not matches:
         raise ValueError(f"no registered app has state type {type(state).__name__}")
-    return spec.view_state(state)[1]
+    if len(matches) > 1:
+        names = ", ".join(spec.name for spec in matches)
+        raise ValueError(f"apps {names} share state type {type(state).__name__}; pass app_spec to choose")
+    return matches[0].view_state(state)[1]
 
 
 task_rows = state_rows  # compatibility alias for the old name
 
 
-def _spec_for(agent: Agent | ReasoningAgent) -> AppSpec:
+def _spec_for(agent: Agent | ReasoningAgent, app_spec: AppSpec | None = None) -> AppSpec:
+    """The spec the page shows: the one passed, else the one prepare_agent recorded on the agent,
+    else the single registered spec whose App is the agent's."""
+    if app_spec is not None:
+        return app_spec
+    recorded = getattr(agent, "app_spec", None)
+    if recorded is not None:
+        return recorded
     base_agent = getattr(agent, "agent", agent)
     app = getattr(base_agent, "app", None) or getattr(agent, "app", None)
-    spec = next((spec for spec in _registered_specs() if spec.app is app), None)
-    if spec is None:
+    matches = [spec for spec in _registered_specs() if spec.app is app]
+    if len(matches) > 1:
+        names = ", ".join(spec.name for spec in matches)
+        raise ValueError(f"apps {names} share one App; pass app_spec to choose")
+    if not matches:
         raise ValueError(f"web demo has no starting state for app {getattr(app, 'name', app)!r}")
-    return spec
+    return matches[0]
 
 
 def load_startup_session(app_spec: AppSpec, session_file: Path | None) -> chat.Session:
@@ -152,15 +182,25 @@ def load_startup_session(app_spec: AppSpec, session_file: Path | None) -> chat.S
     return load_session(session_file, app_spec)
 
 
-def persist_chat_session(session_file: Path | None, session: chat.Session, app_name: str) -> None:
+def persist_chat_session(session_file: Path | None, session: chat.Session, app_name: str,
+                         app_spec: AppSpec | None = None) -> None:
     if session_file is not None:
-        save_session(session_file, session, app_name)
+        save_session(session_file, session, app_name, app_spec=app_spec)
 
 
-def build(agent: Agent | ReasoningAgent, session_file: Path | None = None) -> gr.Blocks:
+def launch_kwargs(options: WebOptions) -> dict[str, object]:
+    """The keyword arguments for Blocks.launch that carry --host and --port."""
+    kwargs: dict[str, object] = {"server_name": options.host}
+    if options.port is not None:
+        kwargs["server_port"] = options.port
+    return kwargs
+
+
+def build(agent: Agent | ReasoningAgent, session_file: Path | None = None,
+          app_spec: AppSpec | None = None) -> gr.Blocks:
     import gradio as gr
 
-    app_spec = _spec_for(agent)
+    app_spec = _spec_for(agent, app_spec)
     base_agent = getattr(agent, "agent", agent)
     initial = load_startup_session(app_spec, session_file)
 
@@ -175,22 +215,26 @@ def build(agent: Agent | ReasoningAgent, session_file: Path | None = None) -> gr
             return "", session, history, state_rows(session.state, app_spec), gr.update(), gr.update()
         history = [*history, {"role": "user", "content": message}]
         reply = chat.send(agent, session, message, date.today())
-        persist_chat_session(session_file, reply[0], app_spec.name)
+        persist_chat_session(session_file, reply[0], app_spec.name, app_spec)
         return "", *show(reply, history)
 
     def on_confirm(session: chat.Session, history: list):
         reply = chat.confirm(agent, session)
-        persist_chat_session(session_file, reply[0], app_spec.name)
+        persist_chat_session(session_file, reply[0], app_spec.name, app_spec)
         return show(reply, history)
 
     def on_cancel(session: chat.Session, history: list):
         reply = chat.cancel(session)
-        persist_chat_session(session_file, reply[0], app_spec.name)
+        persist_chat_session(session_file, reply[0], app_spec.name, app_spec)
         return show(reply, history)
+
+    def on_load(session: chat.Session):
+        return (state_rows(session.state, app_spec), gr.update(visible=session.can_confirm),
+                gr.update(visible=session.pending is not None))
 
     headers, rows = app_spec.view_state(initial.state)
     with gr.Blocks(title=f"MuSDK: {app_spec.name}") as page:
-        session = gr.State(initial)
+        session = gr.State(lambda: load_startup_session(app_spec, session_file))  # fresh per page load
         gr.Markdown(f"## {app_spec.app.name.capitalize()}\nModel: `{base_agent.backend.name}`")
         tasks = gr.Dataframe(headers=headers, value=rows, interactive=False)
         history = gr.Chatbot(label="Chat")
@@ -202,6 +246,7 @@ def build(agent: Agent | ReasoningAgent, session_file: Path | None = None) -> gr
         message.submit(on_send, [message, session, history], [message, *outputs])
         confirm_button.click(on_confirm, [session, history], outputs)
         cancel_button.click(on_cancel, [session, history], outputs)
+        page.load(on_load, [session], [tasks, confirm_button, cancel_button])
     return page
 
 
@@ -216,4 +261,4 @@ if __name__ == "__main__":
         page = build(agent, options.session_file)
     except SessionStoreError as error:
         raise SystemExit(f"Could not load session file: {error}") from error
-    page.launch(theme=theme)
+    page.launch(theme=theme, **launch_kwargs(options))

@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from musdk.runtime.dates import date_candidates
+from musdk.runtime.dates import ambiguity_groups, date_candidates
 
 MONDAY = date(2026, 12, 21)
 
@@ -63,3 +63,65 @@ def test_ambiguous_next_weekday_labels_name_both_readings():
 
 def test_unambiguous_slash_date_label_has_no_ambiguous_reading_note():
     assert date_candidates("on 25/12", MONDAY) == [("25/12 (Friday 2026-12-25)", date(2026, 12, 25))]
+
+
+@pytest.mark.parametrize("text", [
+    "review 12 decisions", "3 marbles", "read novel 5", "call Janet 4 times", "5 mayors", "the 4th of marching",
+    "septic 9", "10 augustine",
+])
+def test_words_that_only_start_like_a_month_are_no_dates(text):
+    assert dates(text) == []
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("5 jan", [date(2027, 1, 5)]),
+    ("5 jan.", [date(2027, 1, 5)]),
+    ("5 sept", [date(2027, 9, 5)]),
+    ("5 sep 2027", [date(2027, 9, 5)]),
+    ("dec 25", [date(2026, 12, 25)]),
+    ("march 3rd", [date(2027, 3, 3)]),
+    ("12 December", [date(2027, 12, 12)]),
+])
+def test_exact_month_names_and_abbreviations_still_read(text, expected):
+    assert dates(text) == expected
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("2027/01/02", [date(2027, 1, 2)]),
+    ("2027/1/2", [date(2027, 1, 2)]),
+    ("due 2027-01-02", [date(2027, 1, 2)]),
+])
+def test_year_first_dates_keep_the_year(text, expected):
+    assert dates(text) == expected
+
+
+def test_a_year_first_date_is_not_also_read_as_day_month():
+    assert dates("2026/12/25") == [date(2026, 12, 25)]
+    assert dates("25/12/2026") == [date(2026, 12, 25)]
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("last friday", [date(2026, 12, 18)]),
+    ("last monday", [date(2026, 12, 14)]),  # never today
+    ("last sunday", [date(2026, 12, 20)]),
+    ("last friday or friday", [date(2026, 12, 18), date(2026, 12, 25)]),
+])
+def test_last_weekday_is_the_previous_one(text, expected):
+    assert dates(text) == expected
+
+
+def test_ambiguity_group_survives_another_phrase_naming_one_reading():
+    for text in ("on 03/04 or 2027-04-03", "2027-04-03 or 03/04", "tomorrow, 2027-03-04 and 03/04"):
+        options = date_candidates(text, MONDAY)
+        groups = ambiguity_groups(options)
+        assert len(groups) == 1 and len(groups[0]) == 2, text
+
+
+def test_a_repeated_ambiguous_phrase_is_offered_once():
+    assert len(date_candidates("03/04 and again 03/04", MONDAY)) == 2
+
+
+def test_next_friday_keeps_both_readings_after_a_plain_friday():
+    options = date_candidates("friday or next friday", MONDAY)
+    assert [d for _, d in options] == [date(2026, 12, 25), date(2027, 1, 1)]
+    assert ambiguity_groups(options) == [[0, 1]]

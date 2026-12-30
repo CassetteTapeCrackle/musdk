@@ -4,8 +4,11 @@ You own the last check before a model or a connector ships.
 
 ## Checklist
 
-1. `musdk check` passes on every dataset in the recipe.
-2. `provenance.json` shows every configured stage `ok` and the gate `PASS`.
+1. `musdk check` passes on every dataset in the recipe. For a third-party app, run it with the same
+   `MUSDK_APPS=<module>` (or installed `musdk.apps` entry point) the run used, or it exits `2`.
+2. `provenance.json` shows every configured stage `ok`, the gate `PASS`, and the active plugin env
+   vars (`MUSDK_APPS`, `MUSDK_BACKENDS`, `MUSDK_MODELS`) under `environment`. Installed plugin
+   package versions are not recorded there: note them in the release notes if you ship with plugins.
 3. The artifact matches its layout and checksums:
 
    ```sh

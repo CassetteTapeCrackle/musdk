@@ -24,6 +24,11 @@ search_depth * search_width * search_width simulated calls and score questions, 
 the user to confirm a call (candidates below the risk gate or with uncertain or missing values are
 skipped). A rejected call is never retried with the same tool and arguments.
 If a split clause does not finish, the whole original request is retried.
+
+Side effects: known-case replay, split clauses and search all try calls before they are final, so
+app.run must be pure (it returns a new state and touches nothing outside it) and the state must be
+copyable with copy.deepcopy. State that holds a live handle (a database connection, a lock) cannot
+be copied: it raises a TypeError that says so.
 """
 
 from __future__ import annotations
@@ -39,8 +44,8 @@ from functools import cache
 from pathlib import Path
 
 from musdk.contract.registry import AppSpec, resolve_app
-from musdk.contract.schema import App, AppError, Tool
-from musdk.runtime.agent import DONE_QUESTION, TOOL_QUESTION, Agent, Call, Result
+from musdk.contract.schema import App, Tool
+from musdk.runtime.agent import APP_REJECTIONS, DONE_QUESTION, TOOL_QUESTION, Agent, Call, Result
 from musdk.runtime.candidates import content_words, has_phrase, mask_quoted
 from musdk.runtime.compiler import fill, value_options
 from musdk.runtime.dates import date_candidates
@@ -59,6 +64,8 @@ _STATUS_STARTERS = {
     "doesn't", "don't", "didn't", "isn't", "aren't", "wasn't", "weren't",
     "hasn't", "haven't", "hadn't", "needs", "need", "needed", "still", "already", "not",
 }
+# Verbs that only mark a tool name's action (not clause openers), such as "complete_task".
+_CUE_VERBS = ("complete", "edit", "update")
 DEFAULT_FUZZY_THRESHOLD = 0.88
 _FUZZY_MARGIN = 0.05
 _FUZZY_CONTENT_JACCARD = 0.75
@@ -94,23 +101,54 @@ def _action_word(action_words: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile(r"\b" + _action_alternation(action_words) + r"\b", re.IGNORECASE)
 
 
+_ADD_CLAUSE = re.compile(
+    r"^\s*(?:(?:actually|well|so|please|also|now|then|and|can you|could you|would you)\s+)*"
+    r"(?:add|create|make|new)\s+",
+    re.IGNORECASE,
+)
+_RENAME_TO = re.compile(r"\b(?:rename|retitle|change)\b.*?\bto\s+", re.IGNORECASE)
+
+
+def _pronoun_nouns(noun: str, item_nouns: tuple[str, ...]) -> tuple[str, ...]:
+    """Distinct item nouns for back-references, longest first so multi-word nouns match before prefixes."""
+    seen: dict[str, str] = {}
+    for word in (noun, *item_nouns):
+        cleaned = word.strip()
+        if cleaned:
+            seen.setdefault(cleaned.casefold(), cleaned)
+    return tuple(sorted(seen.values(), key=len, reverse=True))
+
+
 @cache
-def _pronoun(noun: str, follow_words: tuple[str, ...] = ()) -> re.Pattern[str]:
-    """A pronoun or a back reference to the last item, with noun the app's word for it.
+def _pronoun(nouns: str | tuple[str, ...], follow_words: tuple[str, ...] = ()) -> re.Pattern[str]:
+    """A pronoun or a back reference to the last item, with nouns the app's words for it.
 
     A bare "that" counts only before the end, punctuation or one of the shared follow words or the
     app's own follow_words.
     """
-    n = re.escape(noun)
+    noun_list = (nouns,) if isinstance(nouns, str) else nouns
+    n = "(?:" + "|".join(re.escape(word) for word in noun_list) + ")"
     follow = "|".join(re.escape(word) for word in (
         "to", "as", "with", "on", "for", "now", "again", "back", "by", "in", "at", "from", "please",
         "tomorrow", "today", "and", "then", *follow_words))
     return re.compile(
-        rf"\b(?:the same {n}|same {n}|the previous {n}|previous {n}|the last {n}|last {n}|"
-        rf"that {n}|this {n}|that one|this one|them|its|it|"
+        rf"\b(?:(?:the\s+)?(?:same|previous|last)\s+{n}|"
+        rf"(?:that|this)\s+{n}|that one|this one|them|its|it|"
         rf"that(?=\s*(?:$|[.,;:!?]|\b(?:{follow})\b)))\b",
         re.IGNORECASE,
     )
+
+
+def _copy_state(state: object) -> object:
+    try:
+        return copy.deepcopy(state)
+    except TypeError as error:
+        raise TypeError(
+            f"cannot copy the app state to try a call on it ({error}). Speculative runs need a state that "
+            "copy.deepcopy can copy and an app.run that is pure (it returns a new state and touches "
+            "nothing outside it). Keep a pure in-memory mirror for app.run and commit the returned calls "
+            "afterwards instead of holding a live handle such as a database connection or a lock in state."
+        ) from error
 
 
 def _app_of(app: App | AppSpec | str | None = None) -> App:
@@ -131,7 +169,15 @@ def _action_cues(app: App, request: str) -> set[str]:
     if app.hints.action_cues is not None:
         return app.hints.action_cues(request)
     written = set(re.findall(r"[a-z]+", mask_quoted(request, " ").lower()))
-    return {tool.name for tool in app.tools if tool.name.split("_")[0] in written}
+    verbs = {*_BASE_ACTIONS, *_CUE_VERBS, *app.hints.action_words}
+    return {tool.name for tool in app.tools if _name_verbs(tool.name, verbs) & written}
+
+
+def _name_verbs(tool_name: str, verbs: set[str]) -> set[str]:
+    """The verb words of a tool name: "add_task" gives add, "expense_delete" gives delete; a name with
+    no known verb falls back to its first word."""
+    words = tool_name.split("_")
+    return {word for word in words if word in verbs} or {words[0]}
 
 
 def _offered_dates(request: str, today: date | None) -> set[date]:
@@ -191,9 +237,28 @@ def _arguments_have_evidence(app: App, tool: Tool, args: Mapping[str, object], r
     return True
 
 
-def _rewrite_pronoun(clause: str, name: str, noun: str, follow_words: tuple[str, ...]) -> str | None:
+def _mask_for_pronoun(clause: str, pronoun: re.Pattern[str]) -> str:
+    """Mask quoted strings and unquoted new-item titles so pronouns inside them are not rewritten.
+
+    In an add/create/make/new clause, a pronoun right after the verb ("add it with no due date",
+    "make it january 9") targets the item and stays visible; otherwise the text after the verb is a
+    new title ("add fix its brakes") and is masked. In a rename/retitle/change ... to clause, the
+    new title after "to" is masked while the target before "to" stays visible.
+    """
     masked = mask_quoted(clause)
-    pronoun = _pronoun(noun, follow_words)
+    add = _ADD_CLAUSE.match(masked)
+    if add is not None and pronoun.match(masked, add.end()) is None:
+        return masked[:add.end()] + "x" * (len(masked) - add.end())
+    rename = _RENAME_TO.search(masked)
+    if rename is not None:
+        return masked[:rename.end()] + "x" * (len(masked) - rename.end())
+    return masked
+
+
+def _rewrite_pronoun(clause: str, name: str, nouns: str | tuple[str, ...],
+                     follow_words: tuple[str, ...]) -> str | None:
+    pronoun = _pronoun(nouns, follow_words)
+    masked = _mask_for_pronoun(clause, pronoun)
     if not pronoun.search(masked):
         return None
     parts: list[str] = []
@@ -206,8 +271,9 @@ def _rewrite_pronoun(clause: str, name: str, noun: str, follow_words: tuple[str,
     return "".join(parts)
 
 
-def _has_pronoun(clause: str, noun: str, follow_words: tuple[str, ...]) -> bool:
-    return _pronoun(noun, follow_words).search(mask_quoted(clause)) is not None
+def _has_pronoun(clause: str, nouns: str | tuple[str, ...], follow_words: tuple[str, ...]) -> bool:
+    pronoun = _pronoun(nouns, follow_words)
+    return pronoun.search(_mask_for_pronoun(clause, pronoun)) is not None
 
 
 ItemNames = list[tuple[str, object]]
@@ -453,7 +519,7 @@ class ReasoningAgent:
         if stored_calls is None:
             return None
         tools_by_name = {tool.name: tool for tool in self.app.tools}
-        replay_state = copy.deepcopy(state)
+        replay_state = _copy_state(state)
         calls: list[Call] = []
         try:
             for stored in stored_calls:
@@ -465,7 +531,7 @@ class ReasoningAgent:
                     return None
                 replay_state = self.app.run(replay_state, call.tool, call.args)
                 calls.append(call)
-        except AppError:
+        except APP_REJECTIONS:
             return None
         return Result("done", replay_state, calls, reason="known case")
 
@@ -514,8 +580,8 @@ class ReasoningAgent:
                     if call is None:
                         continue
                     try:
-                        simulated = self.app.run(copy.deepcopy(node.state), call.tool, call.args)
-                    except AppError:
+                        simulated = self._simulate(node.state, call)
+                    except APP_REJECTIONS:
                         continue
                     after_snapshot = self.app.snapshot(simulated)
                     if after_snapshot == before_snapshot or after_snapshot == root_snapshot:
@@ -536,12 +602,22 @@ class ReasoningAgent:
         if best is None:
             return stuck
         state = stuck.state
+        applied: list[Call] = []
         for call in best.calls:
             try:
                 state = self.app.run(state, call.tool, call.args)
-            except AppError:
-                return stuck
+            except APP_REJECTIONS as error:
+                if not applied:
+                    return stuck
+                # Earlier calls of the plan ran: report them, with the state they made.
+                return Result("stuck", state, [*stuck.calls, *applied],
+                              reason=f"the app rejected the call: {error}", pending=call)
+            applied.append(call)
         return Result("done", state, [*stuck.calls, *best.calls], reason="search")
+
+    def _simulate(self, state: object, call: Call) -> object:
+        """The state after a call tried for a plan, without touching the real state or anything outside it."""
+        return self.app.run(_copy_state(state), call.tool, call.args)
 
     def _search_call(self, request: str, stuck: Result, node: _Plan, tool: Tool, probability: float,
                      rejected: Call | None, backend: Backend, model_state: State, today: date) -> Call | None:
@@ -608,6 +684,7 @@ class ReasoningAgent:
         hints = self.app.hints
         noun = hints.context_kind
         tracks_items = noun is not None and hints.item_names is not None
+        nouns = _pronoun_nouns(noun, hints.item_nouns) if tracks_items else ()
         calls: list[Call] = []
         current_state = state
         context_value: object | None = None
@@ -617,7 +694,7 @@ class ReasoningAgent:
         for index, clause in enumerate(clauses):
             names = self._item_names(current_state) if tracks_items else []
             reference = self._context_reference(names, context_value, context_name) if tracks_items else None
-            rewritten = (_rewrite_pronoun(clause, reference, noun, hints.pronoun_follow_words) or clause
+            rewritten = (_rewrite_pronoun(clause, reference, nouns, hints.pronoun_follow_words) or clause
                          if reference is not None else clause)
             context = _context_only_item(rewritten, names) if tracks_items else None
             new_name = (hints.new_item_name(rewritten)
@@ -643,7 +720,7 @@ class ReasoningAgent:
             if (
                 restated is not None
                 and restated[0] == context_value
-                and _has_pronoun(clause, noun, hints.pronoun_follow_words)
+                and _has_pronoun(clause, nouns, hints.pronoun_follow_words)
                 and hints.restatements[restated[1]](clause)
             ):
                 continue

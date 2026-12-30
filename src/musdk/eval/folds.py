@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 FOLDS = ("tuning", "calibration", "validation")
+_HELDOUT_MARKERS = ("heldout", "held-out")
 CATEGORY_QUOTAS = {
     "complete_single": (36, 19, 21),
     "multi_step": (11, 6, 6),
@@ -42,9 +43,11 @@ class WideFolds:
 
 
 def ensure_not_heldout(path: Path | str) -> Path:
+    """Refuse a path that names or resolves into a heldout directory, through symlinks or `..`."""
     candidate = Path(path)
-    if any("heldout" in part.casefold() for part in candidate.parts):
-        raise ValueError(f"refusing heldout path {candidate}")
+    for checked in (candidate, candidate.resolve(strict=False)):
+        if any(marker in part.casefold() for part in checked.parts for marker in _HELDOUT_MARKERS):
+            raise ValueError(f"refusing heldout path {candidate}")
     return candidate
 
 

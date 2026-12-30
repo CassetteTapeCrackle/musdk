@@ -1,5 +1,6 @@
 import json
 import re
+import threading
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -9,7 +10,7 @@ import pytest
 from musdk.apps import table
 from musdk.apps.todo import APP, STARTING_STATE, Task, TodoState
 from musdk.backends.lexical import LexicalBackend
-from musdk.contract.schema import App, AppError, Tool
+from musdk.contract.schema import App, AppError, Arg, LanguageHints, Tool
 from musdk.eval import ExpectedCall, OracleBackend, RequestRecord
 from musdk.resources import PACKAGE_DIR
 from musdk.runtime.agent import (
@@ -23,7 +24,7 @@ from musdk.runtime.agent import (
 )
 from musdk.runtime.compiler import NOT_SPECIFIED
 from musdk.runtime.decision import Backend, Decision
-from musdk.runtime.reasoning import KnownCaseStore, ReasoningAgent, split_request
+from musdk.runtime.reasoning import KnownCaseStore, ReasoningAgent, _action_cues, split_request
 
 MONDAY = date(2026, 12, 21)
 TODAY = date(2026, 12, 28)
@@ -1237,3 +1238,230 @@ def test_split_uses_todo_verbs_only_for_the_todo_app():
     request = "complete the report and tick it off"
     assert split_request(request, "table") == [request]
     assert split_request(request, APP) == ["complete the report", "tick it off"]
+
+
+# --- Side-effect safety: speculative runs work on copies and require copyable pure state --------------
+
+
+def test_failed_known_case_replay_leaves_mutable_state_unchanged(tmp_path):
+    @dataclass
+    class MutableState:
+        items: list[str]
+
+    def run(state, tool, args):
+        if tool == "fail":
+            raise AppError("rejected")
+        state.items.append(args["item"])
+        return state
+
+    app = App(
+        "mutable", "app with copyable mutable state",
+        (Tool("add", "add", "add", (Arg("item", "text"),)), Tool("fail", "fail", "edit", ())),
+        run, lambda state: {"items": list(state.items)}, {},
+    )
+    store = KnownCaseStore(tmp_path / "known.json")
+    store.save("add milk and fail", [Call("add", {"item": "milk"}, 1.0), Call("fail", {}, 1.0)])
+    state = MutableState(["bread"])
+    underlying = RecordingAgent(lambda req, st, today: Result("decline", st, [], reason="fallback"))
+
+    result = ReasoningAgent(underlying, app=app, known_cases=store).run("add milk and fail", state, MONDAY)
+
+    assert (result.outcome, result.reason) == ("decline", "fallback")
+    assert state.items == ["bread"]
+
+
+def test_failed_search_leaves_mutable_state_unchanged():
+    @dataclass
+    class MutableState:
+        count: int
+
+    def run(state, tool, args):
+        state.count += 1
+        return state
+
+    app = App("counter", "bumps a counter", (Tool("bump", "add one", "edit", ()),), run,
+              lambda state: {"count": state.count}, {})
+
+    class LowDoneModel(Backend):
+        name = "low-done"
+
+        def _choice(self, state, question, options, kind):
+            if question == CAPABLE_QUESTION:
+                return Decision(question, options, [0.0, 1.0], kind)
+            if question == DONE_QUESTION:
+                return Decision(question, options, [0.9, 0.1], kind)
+            return Decision(question, options, [1 / len(options)] * len(options), kind)
+
+    state = MutableState(0)
+    agent = Agent(app, LowDoneModel(), Settings(act_at={"edit": 0.0}))
+    result = ReasoningAgent(agent, app=app, search=True).run("bump it", state, MONDAY)
+
+    assert result.outcome == "stuck" and result.calls == []
+    assert state.count == 0
+
+
+class _Handle:
+    """State that holds a live handle, so copy.deepcopy cannot copy it."""
+
+    def __init__(self, n=0):
+        self.n = n
+        self.lock = threading.Lock()
+
+
+def _bump(state, tool=None, args=None):
+    new_state = _Handle(state.n + 1)
+    new_state.lock = state.lock
+    return new_state
+
+
+def _handle_app():
+    return App("handle", "bumps a counter", (Tool("bump", "add one", "edit", ()),), _bump,
+               lambda state: {"n": state.n}, {})
+
+
+def _bump_store(tmp_path):
+    store = KnownCaseStore(tmp_path / "known.json")
+    store.save("bump it", [Call("bump", {}, 1.0)])
+    return store
+
+
+def test_known_case_replay_on_uncopyable_state_explains_the_contract(tmp_path):
+    app = _handle_app()
+    reasoning = ReasoningAgent(RecordingAgent(), app=app, known_cases=_bump_store(tmp_path))
+
+    with pytest.raises(TypeError, match=r"copy\.deepcopy.*pure") as error:
+        reasoning.run("bump it", _Handle(), MONDAY)
+    assert "simulate" not in str(error.value)
+
+
+class _CoinFlipBackend(Backend):
+    """Answers yes to every yes/no question and splits every choice evenly, so no tool clearly wins."""
+
+    name = "coin-flip"
+
+    def _choice(self, state, question, options, kind):
+        probs = [0.05, 0.95] if kind == "noul" else [1 / len(options)] * len(options)
+        return Decision(question, options, probs, kind)
+
+
+def test_search_on_uncopyable_state_explains_the_contract():
+    app = _handle_app()
+    agent = Agent(app, _CoinFlipBackend(), Settings(act_at={"edit": 0.0}))
+    reasoning = ReasoningAgent(agent, app=app, search=True)
+
+    with pytest.raises(TypeError, match=r"copy\.deepcopy.*pure") as error:
+        reasoning.run("bump it", _Handle(), MONDAY)
+    assert "simulate" not in str(error.value)
+
+
+# --- M11: item_nouns back-references and protecting new-item titles -----------------------------------
+
+
+def test_pronoun_rewrite_recognizes_item_nouns_in_addition_to_context_kind():
+    @dataclass(frozen=True)
+    class Bookmark:
+        id: int
+        title: str
+
+    @dataclass(frozen=True)
+    class BookmarkState:
+        bookmarks: tuple[Bookmark, ...]
+
+    hints = LanguageHints(
+        context_kind="bookmark",
+        item_nouns=("bookmark", "link"),
+        item_names=lambda st: [(item.title, item.id) for item in st.bookmarks],
+    )
+    tools = (
+        Tool("add_bookmark", "add a bookmark", "add", (Arg("title", "text"),)),
+        Tool("delete_bookmark", "delete a bookmark", "delete", (Arg("bookmark", "bookmark"),)),
+    )
+
+    def run(st, tool, args):
+        if tool == "add_bookmark":
+            next_id = max((b.id for b in st.bookmarks), default=0) + 1
+            return BookmarkState((*st.bookmarks, Bookmark(next_id, args["title"])))
+        return BookmarkState(tuple(b for b in st.bookmarks if b.id != args["bookmark"]))
+
+    app = App("bookmarks", "a bookmark list", tools, run,
+              lambda st: {"bookmarks": [b.title for b in st.bookmarks]},
+              {"bookmark": lambda st: [(b.title, b.id) for b in st.bookmarks]}, hints=hints)
+    state = BookmarkState((Bookmark(1, "python docs"),))
+    # First clause returns a call referencing bookmark 1 so context tracks "python docs".
+    underlying = RecordingAgent(lambda req, st, today: Result(
+        "done", st, [Call("delete_bookmark", {"bookmark": 1}, 0.9)] if req == "check python docs"
+        else []))
+
+    result = ReasoningAgent(underlying, app=app).run(
+        "check python docs; tag that link; star this link; open the same link; pin the previous link",
+        state, MONDAY,
+    )
+
+    assert result.outcome == "done" and result.reason == "split"
+    assert underlying.requests == [
+        "check python docs",
+        "tag python docs",
+        "star python docs",
+        "open python docs",
+        "pin python docs",
+    ]
+
+
+def test_pronoun_rewrite_preserves_new_item_titles_and_quoted_strings():
+    underlying = RecordingAgent(lambda req, st, today: Result(
+        "done", st, [Call("complete_task", {"task": 1}, 0.9)] if req == "tick off buy milk" else []))
+    request = (
+        "tick off buy milk; add fix its brakes; add a new task check it out; "
+        "rename it to fix its brakes; add 'set it due friday'"
+    )
+
+    result = ReasoningAgent(underlying).run(request, STATE, MONDAY)
+
+    assert result.outcome == "done" and result.reason == "split"
+    assert underlying.requests == [
+        "tick off buy milk",
+        "add fix its brakes",
+        "add a new task check it out",
+        "rename buy milk to fix its brakes",
+        "add 'set it due friday'",
+    ]
+
+
+def test_pronoun_rewrite_still_rewrites_direct_object_of_add_and_make():
+    underlying = RecordingAgent(lambda req, st, today: Result(
+        "done", st, [Call("complete_task", {"task": 1}, 0.9)] if req == "tick off buy milk" else []))
+
+    result = ReasoningAgent(underlying).run(
+        "tick off buy milk; make it january 9", STATE, MONDAY)
+
+    assert result.outcome == "done" and result.reason == "split"
+    assert underlying.requests == ["tick off buy milk", "make buy milk january 9"]
+
+
+@pytest.mark.parametrize("error", [ValueError("bad value"), KeyError("task")])
+def test_value_error_from_a_rejected_call_does_not_crash_search(error):
+    def run(state, tool, args):
+        if tool == "clear_due_date":
+            raise error
+        return APP.run(state, tool, args)
+
+    server = App(APP.name, APP.description, APP.tools, run, APP.snapshot, APP.item_options)
+    model = PlanSearchModel({"clear_due_date": 0.5, "complete_task": 0.45})
+    settings = Settings(act_at={"add": 0.5, "edit": 0.4, "delete": 0.3})
+
+    result = ReasoningAgent(Agent(server, model, settings), app=server, search=True).run(
+        "finish the milk thing", STATE, MONDAY)
+
+    assert result.outcome == "done" and result.reason == "search"
+    assert [call.tool for call in result.calls] == ["complete_task"]
+
+
+def test_noun_first_tool_names_cue_on_their_verb():
+    tools = (Tool("expense_add", "add an expense", "add", ()), Tool("expense_delete", "delete one", "delete", ()),
+             Tool("complete_task", "tick a task off", "edit", ()))
+    app = App("expenses", "an expense tracker", tools, lambda state, tool, args: state, lambda state: {}, {})
+
+    assert _action_cues(app, "add an expense for lunch") == {"expense_add"}
+    assert _action_cues(app, "delete the expense") == {"expense_delete"}
+    assert _action_cues(app, "complete the task") == {"complete_task"}
+    assert _action_cues(app, "show my expenses") == set()

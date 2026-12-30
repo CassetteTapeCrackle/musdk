@@ -392,3 +392,154 @@ def test_cli_max_accuracy_drop_enables_compression_limit(tmp_path, promotion_gat
     assert promotion_gate.main(base_args) == 1
     assert promotion_gate.main([*base_args, "--max-accuracy-drop", "2"]) == 0
     assert promotion_gate.main([*base_args, "--max-accuracy-drop", "1"]) == 1
+
+
+def _split_report(records: list[dict[str, object]], **metrics: object) -> dict[str, object]:
+    return {"records": records, **metrics}
+
+
+def test_dev_split_is_reported_not_gated_when_a_primary_split_exists(promotion_gate):
+    regressed = winning_candidate_report()["records"]
+    regressed[0]["wrong_actions"] = 3
+    regressed[1]["outcome"] = "stuck"
+    regressed[1]["task_success"] = False
+    champion = {"splits": {"validation": champion_report(), "dev": champion_report()}}
+    candidate = {"splits": {"validation": winning_candidate_report(), "dev": {"records": regressed}}}
+
+    result = promotion_gate.evaluate_gate(champion, candidate)
+
+    assert result.passed, result.failures
+    assert any(detail.startswith("dev split reported, not gated") and "wrong actions" in detail
+               for detail in result.details)
+
+
+def test_dev_split_alone_still_fails_for_lack_of_a_primary_split(promotion_gate):
+    result = promotion_gate.evaluate_gate(
+        {"records": champion_report()["records"], "split": "dev"},
+        {"records": winning_candidate_report()["records"], "split": "dev"})
+
+    assert not result.passed
+    assert any("no primary split" in failure for failure in result.failures)
+
+
+def test_primary_id_mismatch_does_not_add_a_no_improvement_line(promotion_gate):
+    candidate = winning_candidate_report()
+    candidate["records"][0]["id"] = "other"
+
+    result = promotion_gate.evaluate_gate(champion_report(), candidate)
+
+    assert not result.passed
+    assert any("record ids differ" in failure for failure in result.failures)
+    assert not any("improves by at least" in failure for failure in result.failures)
+
+
+def test_compression_exact_bounded_drop_does_not_trip_complete_single_floor(promotion_gate):
+    def records(successes: int) -> list[dict[str, object]]:
+        return [{"id": f"c{index}", "category": "complete_single", "task_success": index < successes,
+                 "outcome": "done", "wrong_actions": 0} for index in range(10)]
+
+    champion = {"records": records(10), "disk_mb": 10.0}
+    candidate = {"records": records(8), "disk_mb": 8.0}
+
+    at_limit = promotion_gate.evaluate_gate(champion, candidate, max_accuracy_drop=2)
+    over_limit = promotion_gate.evaluate_gate(champion, candidate, max_accuracy_drop=1)
+    strict = promotion_gate.evaluate_gate(champion, candidate, mode="strict")
+
+    assert at_limit.passed, at_limit.failures
+    assert not over_limit.passed
+    assert any("accuracy dropped by 2" in failure for failure in over_limit.failures)
+    assert any("complete_single" in failure and "floor dropped" in failure for failure in strict.failures)
+
+
+def test_compression_without_metrics_explains_what_is_needed(promotion_gate):
+    result = promotion_gate.evaluate_gate(
+        champion_report(), winning_candidate_report(), mode="compression")
+
+    assert not result.passed
+    assert any("disk_mb" in failure and "add them to both reports" in failure
+               for failure in result.failures)
+
+
+def test_details_record_mode_and_defaulted_split(promotion_gate):
+    result = promotion_gate.evaluate_gate(
+        champion_report(), winning_candidate_report(), max_accuracy_drop=2)
+
+    assert any(detail.startswith("mode: compression") for detail in result.details)
+    assert any("no split field, counted as 'validation'" in detail for detail in result.details)
+
+
+def test_real_eval_reports_pass_through_gate_without_latency_type_error(promotion_gate):
+    from musdk.eval import evaluate_dataset
+
+    dataset = {
+        "reference_date": "2026-12-28",
+        "requests": [
+            {
+                "id": "r1",
+                "request": "mark buy milk as done",
+                "category": "complete_single",
+                "expected_outcome": "done",
+                "expected_calls": [{"tool": "complete_task", "args": {"task": 1}}],
+                "expected_pending": None,
+                "expected_ask_for": [],
+            },
+            {
+                "id": "r2",
+                "request": "book a flight to Rome",
+                "category": "impossible",
+                "expected_outcome": "decline",
+                "expected_calls": [],
+                "expected_pending": None,
+                "expected_ask_for": [],
+            },
+        ],
+    }
+    champion = evaluate_dataset(dataset, "lexical")
+    candidate = evaluate_dataset(dataset, "oracle")
+
+    result = promotion_gate.evaluate_gate(champion, candidate)
+
+    assert not any("must be a finite number" in failure for failure in result.failures)
+    combined = (*result.details, *result.failures)
+    assert any("latency.mean_ms" in line for line in combined)
+    assert any("latency.p95_ms" in line for line in combined)
+
+
+def test_latency_mapping_budget_compression_and_edge_cases(promotion_gate):
+    champion = champion_report()
+    champion["latency"] = {"decisions": 10, "mean_ms": 10.0, "p95_ms": 20.0}
+    candidate = winning_candidate_report()
+    candidate["latency"] = {"decisions": 10, "mean_ms": 11.5, "p95_ms": 24.0}
+    assert promotion_gate.evaluate_gate(champion, candidate).passed
+
+    slow_mean = copy.deepcopy(candidate)
+    slow_mean["latency"]["mean_ms"] = 12.5
+    mean_result = promotion_gate.evaluate_gate(champion, slow_mean)
+    assert not mean_result.passed
+    assert any("latency.mean_ms" in failure for failure in mean_result.failures)
+
+    slow_p95 = copy.deepcopy(candidate)
+    slow_p95["latency"]["p95_ms"] = 25.0
+    p95_result = promotion_gate.evaluate_gate(champion, slow_p95)
+    assert not p95_result.passed
+    assert any("latency.p95_ms" in failure for failure in p95_result.failures)
+
+    faster = copy.deepcopy(champion)
+    faster["latency"] = {"decisions": 10, "mean_ms": 8.0, "p95_ms": 16.0}
+    compression = promotion_gate.evaluate_gate(champion, faster, mode="compression")
+    assert compression.passed, compression.failures
+    assert any("latency.mean_ms" in detail for detail in compression.details)
+
+    scalar_champion = {**champion_report(), "latency": 100.0}
+    scalar_candidate = {**winning_candidate_report(), "latency": 110.0}
+    assert promotion_gate.evaluate_gate(scalar_champion, scalar_candidate).passed
+
+    mismatch = promotion_gate.evaluate_gate(champion, scalar_candidate)
+    assert not mismatch.passed
+    assert any("same shape" in failure for failure in mismatch.failures)
+
+    zero_decisions = copy.deepcopy(candidate)
+    zero_decisions["latency"] = {"decisions": 0, "mean_ms": 0.0, "p95_ms": 0.0}
+    skipped = promotion_gate.evaluate_gate(champion, zero_decisions)
+    assert skipped.passed, skipped.failures
+    assert any("0 timed decisions" in detail for detail in skipped.details)

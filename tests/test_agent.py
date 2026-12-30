@@ -1,11 +1,25 @@
 """The loop and the compiler, driven by a scripted model so each outcome is reached on purpose."""
 
-from datetime import date
+import dataclasses
+import json
+import subprocess
+import sys
+from datetime import date, datetime
+from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
 from musdk.apps.todo import APP, STARTING_STATE, Task, TodoState
-from musdk.runtime.agent import ALL_DONE, CAPABLE_QUESTION, DONE_QUESTION, NONE_FITS, TOOL_QUESTION, Agent
+from musdk.runtime.agent import (
+    ALL_DONE,
+    CAPABLE_QUESTION,
+    DONE_QUESTION,
+    NONE_FITS,
+    TOOL_QUESTION,
+    Agent,
+    Settings,
+)
 from musdk.runtime.compiler import NOT_SPECIFIED
 from musdk.runtime.decision import Backend, Decision
 from musdk.runtime.reasoning import ReasoningAgent
@@ -223,3 +237,123 @@ def test_stress_ambiguous_dates_ask_on_close_readings_and_keep_clear_picks(
         assert result.calls[0].args == {"task": task_id, "due": due}
     date_decision = next(decision for decision in model.trace if decision.question.startswith("Which date"))
     assert all(any(option.startswith(label) for option in date_decision.options) for label in labels)
+
+
+# --- Construction checks, snapshots with dates, rejected calls and the public API -----------------------
+
+
+def _app_with(**changes):
+    return dataclasses.replace(APP, **changes)
+
+
+def test_agent_rejects_an_app_with_more_tools_than_a_question_can_offer():
+    tool = APP.tools[0]
+    tools_64 = tuple(dataclasses.replace(tool, name=f"tool_{i}") for i in range(64))
+    with pytest.raises(ValueError, match="more than 63"):
+        _app_with(tools=tools_64)
+    too_many = SimpleNamespace(name=APP.name, description=APP.description, tools=tools_64,
+                               run=APP.run, snapshot=APP.snapshot, item_options=APP.item_options,
+                               hints=APP.hints)
+    with pytest.raises(ValueError, match="at most 63"):
+        Agent(too_many, ScriptedModel({}))
+    Agent(_app_with(tools=tools_64[:63]), ScriptedModel({}))
+
+
+def test_snapshot_with_dates_and_decimals_reaches_the_backend_as_plain_data():
+    app = _app_with(snapshot=lambda state: {"due": date(2026, 12, 25), "at": datetime(2026, 12, 25, 9, 30),
+                                            "total": Decimal("12.50")})
+    states = []
+
+    class Recording(ScriptedModel):
+        def _choice(self, state, question, options, kind):
+            states.append(state)
+            return super()._choice(state, question, options, kind)
+
+    model = Recording({TOOL_QUESTION: [("complete_task", 0.9)], "Which task": [("buy milk", 0.9)]})
+
+    result = Agent(app, model).run("tick off buy milk", STATE, MONDAY)
+
+    assert result.outcome == "done"
+    assert states
+    for state in states:
+        json.dumps(state)  # a backend can serialize it as is
+        assert state["app_state"] == {"due": "2026-12-25", "at": "2026-12-25T09:30:00", "total": "12.50"}
+
+
+def test_snapshot_with_an_unserializable_value_fails_with_a_clear_error():
+    app = _app_with(snapshot=lambda state: {"handle": object()})
+    with pytest.raises(TypeError, match="snapshot"):
+        Agent(app, ScriptedModel({})).run("tick off buy milk", STATE, MONDAY)
+
+
+@pytest.mark.parametrize("error", [ValueError("bad value"), KeyError("task")])
+def test_a_value_or_key_error_from_run_is_a_rejected_call_not_a_crash(error):
+    def run(state, tool, args):
+        raise error
+
+    result = Agent(_app_with(run=run), ScriptedModel({TOOL_QUESTION: [("complete_task", 0.9)],
+                                                     "Which task": [("buy milk", 0.9)]})).run(
+        "tick off buy milk", STATE, MONDAY)
+
+    assert result.outcome == "stuck" and "rejected" in result.reason
+    assert result.pending.tool == "complete_task" and result.calls == [] and result.state == STATE
+
+
+def test_other_exceptions_from_run_are_bugs_and_propagate():
+    def run(state, tool, args):
+        raise ZeroDivisionError
+
+    agent = Agent(_app_with(run=run), ScriptedModel({TOOL_QUESTION: [("complete_task", 0.9)],
+                                                    "Which task": [("buy milk", 0.9)]}))
+    with pytest.raises(ZeroDivisionError):
+        agent.run("tick off buy milk", STATE, MONDAY)
+
+
+def test_partial_act_at_takes_the_other_risks_from_the_defaults():
+    settings = Settings(act_at={"edit": 0.9})
+    assert settings.act_at == {"add": 0.5, "edit": 0.9, "delete": 0.8}
+    assert Settings().act_at == {"add": 0.5, "edit": 0.6, "delete": 0.8}
+
+
+def test_act_at_above_one_is_allowed_to_force_a_confirmation():
+    assert Settings(act_at={"delete": 1.01}).act_at["delete"] == 1.01
+    script = {TOOL_QUESTION: [("delete_task", 0.99)], "Which task": [("buy milk", 0.99)]}
+    result = Agent(APP, ScriptedModel(script), Settings(act_at={"delete": 1.01})).run(
+        "delete buy milk", STATE, MONDAY)
+    assert result.outcome == "ask" and result.pending.tool == "delete_task"
+
+
+@pytest.mark.parametrize(("act_at", "message"), [
+    ({"remove": 0.5}, "unknown risks"),
+    ({"add": -0.1}, "at least 0"),
+    ({"add": float("nan")}, "finite"),
+    ({"add": float("inf")}, "finite"),
+    ({"add": "0.5"}, "finite number"),
+    ({"add": True}, "finite number"),
+])
+def test_act_at_rejects_unknown_risks_and_bad_thresholds(act_at, message):
+    with pytest.raises(ValueError, match=message):
+        Settings(act_at=act_at)
+
+
+def test_public_api_is_importable_from_the_package_root():
+    import musdk
+    import musdk.runtime
+
+    assert isinstance(musdk.__version__, str) and musdk.__version__
+    for name in musdk.__all__:
+        assert getattr(musdk, name) is not None, name
+    assert musdk.Agent is Agent and musdk.ReasoningAgent is ReasoningAgent
+    assert musdk.App.__module__ == "musdk.contract.schema"
+    assert musdk.Settings is musdk.runtime.Settings
+    for name in musdk.runtime.__all__:
+        assert getattr(musdk.runtime, name) is not None, name
+    with pytest.raises(AttributeError):
+        musdk.no_such_name  # noqa: B018
+
+
+def test_importing_musdk_loads_no_heavy_modules():
+    code = ("import sys, musdk, musdk.runtime; "
+            "bad = [m for m in ('torch', 'gradio', 'onnxruntime', 'musdk.backends', 'musdk.runtime.agent') "
+            "if m in sys.modules]; assert not bad, bad")
+    subprocess.run([sys.executable, "-c", code], check=True)

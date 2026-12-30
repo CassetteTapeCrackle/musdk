@@ -14,8 +14,10 @@ Every threshold is a start value, to be set from the dev set.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from typing import Literal
 
 from musdk.contract.schema import App, AppError, Risk, Tool
@@ -30,15 +32,36 @@ DONE_QUESTION = "Is the request fully handled by the calls done so far?"
 
 Outcome = Literal["done", "ask", "decline", "stuck"]
 
+# What an app may raise to refuse a call: AppError, or the ValueError or KeyError a bad value makes
+# the app raise on its own. The agent reports those as a rejected call. Any other exception is a bug in
+# the app and propagates.
+APP_REJECTIONS = (AppError, ValueError, KeyError)
+# The "none fits" option takes one of the 64 option slots of a question.
+MAX_TOOLS = 63
+_DEFAULT_ACT_AT: dict[Risk, float] = {"add": 0.5, "edit": 0.6, "delete": 0.8}
+
 
 @dataclass(frozen=True)
 class Settings:
     decline_below: float = 0.5  # P(the app can do it) under which the agent declines
     clear_win: float = 0.1  # the best tool must beat the second by this much
-    act_at: dict[Risk, float] = field(default_factory=lambda: {"add": 0.5, "edit": 0.6, "delete": 0.8})
+    act_at: dict[Risk, float] = field(default_factory=lambda: dict(_DEFAULT_ACT_AT))
     done_at: float = 0.5
     max_steps: int = 3
     fill: FillSettings = field(default_factory=FillSettings)
+
+    def __post_init__(self) -> None:
+        """Fill the risks act_at leaves out from the defaults and reject typos and bad thresholds.
+
+        A threshold above 1.0 is allowed: no confidence reaches it, so that risk always asks first.
+        """
+        unknown = sorted(set(self.act_at) - set(_DEFAULT_ACT_AT))
+        if unknown:
+            raise ValueError(f"act_at has unknown risks {unknown}; the risks are {list(_DEFAULT_ACT_AT)}")
+        for risk, bar in self.act_at.items():
+            if isinstance(bar, bool) or not isinstance(bar, (int, float)) or not math.isfinite(bar) or bar < 0:
+                raise ValueError(f"act_at[{risk!r}] must be a finite number of at least 0, got {bar!r}")
+        object.__setattr__(self, "act_at", {**_DEFAULT_ACT_AT, **self.act_at})
 
 
 @dataclass(frozen=True)
@@ -63,6 +86,9 @@ class Result:
 
 class Agent:
     def __init__(self, app: App, backend: Backend, settings: Settings | None = None):
+        if len(app.tools) > MAX_TOOLS:
+            raise ValueError(f"app {app.name!r} has {len(app.tools)} tools; an agent handles at most {MAX_TOOLS} "
+                             f"(a question takes 64 options, one of them is 'none fits')")
         self.app = app
         self.backend = backend
         self.settings = settings or Settings()
@@ -78,7 +104,7 @@ class Agent:
                 return result_or_call
             try:
                 state = self.app.run(state, result_or_call.tool, result_or_call.args)
-            except AppError as error:
+            except APP_REJECTIONS as error:
                 return Result("stuck", state, calls, reason=f"the app rejected the call: {error}",
                               pending=result_or_call)
             calls.append(result_or_call)
@@ -124,5 +150,17 @@ class Agent:
         model_state: State = {"app": self.app.description, "request": request, "app_state": self.app.snapshot(state)}
         if calls:
             model_state["done_so_far"] = [c.as_json() for c in calls]
-        json.dumps(model_state)  # fail here, not in a backend, if the snapshot is not plain data
+        try:
+            json.dumps(model_state)
+        except TypeError:
+            # Dates and Decimals become strings; anything else fails here, not in a backend.
+            model_state = json.loads(json.dumps(model_state, default=_json_default))
         return model_state
+
+
+def _json_default(value: object) -> object:
+    if isinstance(value, date):  # datetime is a date
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    raise TypeError(f"snapshot() must return plain JSON data, got a {type(value).__name__}: {value!r}")

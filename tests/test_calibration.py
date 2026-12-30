@@ -17,6 +17,7 @@ from musdk.eval.calibration import (
     calibration_metrics,
     collect_calibration_pairs,
     compare_calibration,
+    filter_records_by_fold,
     fit_risk_thresholds,
     fit_risk_thresholds_on_fold,
     fit_temperatures,
@@ -669,3 +670,105 @@ def test_cli_forwards_app_to_pair_collection_and_threshold_fitting(tmp_path, cap
     assert report["pairs"] > 0
     assert set(report["thresholds"]) == {"add", "edit", "delete"}
     assert seen == [("collect", "table"), ("fit", "table")]
+
+
+def test_temperature_scale_floors_underflowing_probabilities():
+    scaled = temperature_scale([0.999999, 0.000001], 0.01)
+
+    assert all(probability > 0 for probability in scaled)
+    assert sum(scaled) == pytest.approx(1.0)
+
+
+def test_fit_temperatures_survives_overconfident_wrong_decisions():
+    pairs = [CalibrationPair((1.0 - 1e-15, 1e-15), 1, TOOL_QUESTION) for _ in range(3)]
+
+    result = fit_temperatures(pairs, grid=(0.25, 1.0, 4.0))
+
+    assert result.temperatures["tool"] == 4.0
+
+
+def test_calibrated_backend_floors_exact_zero_probabilities():
+    backend = CalibratedBackend(FixedBackend([1.0, 0.0]), Calibration({"tool": 0.5}))
+
+    decision = backend.choice({}, TOOL_QUESTION, ["a", "b"])
+
+    assert all(probability > 0 for probability in decision.probs)
+    assert decision.probs[0] > decision.probs[1]
+
+
+def test_calibration_rejects_unknown_group_names():
+    with pytest.raises(ValueError, match="tools.*capability, done, tool, argument, other"):
+        Calibration({"tools": 2.0})
+
+
+def test_collect_calibration_pairs_keeps_decisions_with_zero_probabilities():
+    today, records = validate_dataset(_tiny_dataset())
+
+    collected = collect_calibration_pairs(records, FixedBackend([1.0, 0.0]), today)
+
+    assert not any("positive" in error for error in collected.errors)
+    assert any(pair.question == CAPABLE_QUESTION for pair in collected.pairs)
+
+
+def _fold_files(tmp_path, assignments):
+    _, records = validate_dataset(_tiny_dataset())
+    ids = [record.id for record in records]
+    folds = {"seed": 0, "assignments": {
+        request_id: assignments[index % len(assignments)] for index, request_id in enumerate(ids)}}
+    folds_path = tmp_path / "folds.json"
+    folds_path.write_text(json.dumps(folds), encoding="utf-8")
+    return records, folds["assignments"], folds_path
+
+
+def test_filter_records_by_fold_keeps_one_fit_fold_and_refuses_the_rest(tmp_path):
+    records, assignments, folds_path = _fold_files(tmp_path, ["tuning", "calibration", "validation"])
+
+    kept = filter_records_by_fold(records, folds_path, "calibration")
+
+    assert {record.id for record in kept} == {
+        request_id for request_id, fold in assignments.items() if fold == "calibration"}
+    with pytest.raises(ValueError, match="tuning.*calibration"):
+        filter_records_by_fold(records, folds_path, "validation")
+    heldout_folds = tmp_path / "heldout" / "folds.json"
+    with pytest.raises(ValueError, match="heldout"):
+        filter_records_by_fold(records, heldout_folds, "calibration")
+
+
+def test_cli_fits_on_one_fold_and_reports_progress_on_stderr(tmp_path, capsys):
+    folds_path = _fold_files(tmp_path, ["tuning", "calibration"])[2]
+    path = tmp_path / "requests.json"
+    path.write_text(json.dumps(_tiny_dataset()), encoding="utf-8")
+
+    assert main(["--file", str(path), "--backend", "lexical", "--folds", str(folds_path),
+                 "--fold", "calibration", "--json"]) == 0
+
+    captured = capsys.readouterr()
+    json.loads(captured.out)
+    assert "fitting temperatures" in captured.err
+    assert main(["--file", str(path), "--backend", "lexical", "--fold", "tuning"]) == 1
+    assert "--fold needs --folds" in capsys.readouterr().err
+
+
+def test_cli_refuses_heldout_paths(tmp_path, capsys):
+    heldout = tmp_path / "heldout" / "requests.json"
+    heldout.parent.mkdir()
+    heldout.write_text(json.dumps(_tiny_dataset()), encoding="utf-8")
+    assert main(["--file", str(heldout), "--backend", "lexical"]) == 1
+    assert "heldout" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="heldout"):
+        load_calibration_file(tmp_path / "heldout" / "temps.json")
+
+
+def test_cli_accepts_apps_registered_after_import(tmp_path, capsys, monkeypatch):
+    from dataclasses import replace
+
+    from musdk.contract import registry
+
+    monkeypatch.setattr(registry, "APPS_BY_NAME", dict(registry.APPS_BY_NAME))
+    monkeypatch.setattr(registry, "APP_NAMES", registry.APP_NAMES)
+    registry.register_app(replace(get_app("todo"), name="late-todo"))
+    path = tmp_path / "requests.json"
+    path.write_text(json.dumps(_tiny_dataset()), encoding="utf-8")
+
+    assert main(["--app", "late-todo", "--file", str(path), "--backend", "lexical", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["pairs"] > 0

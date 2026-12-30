@@ -178,6 +178,25 @@ def test_fold_helpers_reject_heldout_paths(tmp_path):
         load_fold_map(tmp_path / "heldout" / "wide_folds.json")
 
 
+def test_path_guard_refuses_case_dash_symlink_and_relative_forms(tmp_path, monkeypatch):
+    (tmp_path / "heldout").mkdir()
+    shortcut = tmp_path / "shortcut"
+    shortcut.symlink_to(tmp_path / "heldout", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    for refused in (
+        tmp_path / "HeldOut" / "requests.json",
+        tmp_path / "held-out" / "requests.json",
+        tmp_path / "Held-Out" / "requests.json",
+        shortcut / "requests.json",
+        Path("heldout") / "requests.json",
+        Path("shortcut") / ".." / "heldout" / "requests.json",
+        Path("data") / ".." / "heldout" / "requests.json",
+    ):
+        with pytest.raises(ValueError, match="heldout"):
+            ensure_not_heldout(refused)
+    assert ensure_not_heldout("dev/requests.json") == Path("dev/requests.json")
+
+
 def sample_dataset() -> dict[str, object]:
     return {
         "reference_date": "2026-12-28",
