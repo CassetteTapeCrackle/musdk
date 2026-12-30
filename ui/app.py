@@ -42,7 +42,7 @@ from musdk.resources import RESOURCE_DIRS
 from musdk.runtime import chat
 from musdk.runtime.agent import TOOL_QUESTION, Agent, Settings
 from musdk.runtime.decision import Backend
-from musdk.runtime.reasoning import ReasoningAgent
+from musdk.runtime.reasoning import KnownCaseStore, ReasoningAgent
 from musdk.runtime.web import load_startup_session, persist_chat_session
 
 UI_DIR = Path(__file__).resolve().parent
@@ -53,6 +53,13 @@ SAMPLES = {
     "table": ["sort rows by city", "delete Ben", "set Ada's city to Bordeaux", "add row Dana"],
 }
 _KIB_PER_MIB = 1024.0
+NO_KNOWN_CASES = "No known-cases file is available for this app."
+
+
+def bundled_known_cases(app_name: str) -> Path | None:
+    """The known-cases file shipped for app_name, or None when the package has none."""
+    path = RESOURCE_DIRS["examples"] / "known_cases" / f"{app_name}.json"
+    return path if path.is_file() else None
 
 
 def read_process_memory_mib() -> tuple[float, float]:
@@ -123,12 +130,19 @@ class DesktopController:
     """One chat session, the active model and its telemetry. Every public method returns a JSON dict."""
 
     def __init__(self, app_name: str = "todo", model_key: str | None = None, glass: str = "clear",
-                 reasoning: bool = False, session_file: Path | None = None, today: date | None = None):
+                 reasoning: bool = False, session_file: Path | None = None, today: date | None = None,
+                 known_cases: bool = False, known_cases_file: Path | None = None):
         self._app_spec = registry.get_app(app_name)
         if glass not in GLASS_MODES:
             raise ValueError(f"unknown glass {glass!r}; choose from {', '.join(GLASS_MODES)}")
         self._glass = glass
-        self._reasoning = reasoning
+        self._known_cases_path = Path(known_cases_file) if known_cases_file else bundled_known_cases(app_name)
+        known_cases = known_cases or known_cases_file is not None
+        if known_cases and self._known_cases_path is None:
+            raise ValueError(NO_KNOWN_CASES)
+        self._known_cases = known_cases
+        self._reasoning = reasoning or known_cases
+        self._known_case_store: KnownCaseStore | None = None
         self._session_file = session_file
         self._fixed_today = today
         self._lock = threading.Lock()
@@ -145,7 +159,8 @@ class DesktopController:
         self.last_request: dict | None = None
         self.peak_rss_mib = 0.0
         self._model_key = model_key
-        self._agent, self.model_load_ms = self._build_agent(model_key)
+        self._base_agent, self.model_load_ms = self._build_agent(model_key)
+        self._agent = self._wrap(self._base_agent)
         self._session = load_startup_session(self._app_spec, session_file)
         self._sample(f"load:{model_key}")
 
@@ -207,12 +222,32 @@ class DesktopController:
             except (OSError, ValueError, RuntimeError, ImportError) as error:
                 return {"ok": False, "error": f"Failed to load {self._models[model_key].label}: {error}",
                         "models": self._model_list(), "activeModel": self._model_key}
-            self._agent = new_agent
+            self._base_agent = new_agent
+            self._agent = self._wrap(new_agent)
             with self._telemetry_lock:
                 self._model_key = model_key
                 self.model_load_ms = load_ms
             gc.collect()
             self._sample(f"load:{model_key}")
+            return self._state_payload()
+
+    def set_options(self, reasoning: bool | None = None, known_cases: bool | None = None) -> dict:
+        """Turn the reasoning layer and the known-case store on or off without reloading the model."""
+        with self._lock:
+            new_reasoning = self._reasoning if reasoning is None else bool(reasoning)
+            new_known = self._known_cases if known_cases is None else bool(known_cases)
+            if known_cases:
+                new_reasoning = True  # the known-case store runs inside ReasoningAgent
+            if reasoning is False:
+                new_known = False
+            if new_known and self._known_cases_path is None:
+                return {"ok": False, "error": NO_KNOWN_CASES}
+            try:
+                self._agent = self._wrap(self._base_agent, new_reasoning, new_known)
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
+            with self._telemetry_lock:
+                self._reasoning, self._known_cases = new_reasoning, new_known
             return self._state_payload()
 
     def poll_telemetry(self) -> dict:
@@ -230,7 +265,7 @@ class DesktopController:
             return f"{model.label} is not available on this machine; run: {model.hint}"
         return ""
 
-    def _build_agent(self, model_key: str) -> tuple[Agent | ReasoningAgent, float]:
+    def _build_agent(self, model_key: str) -> tuple[Agent, float]:
         """Build the agent for model_key into a local first; return (agent, load_ms)."""
         model = self._models[model_key]
         t0 = time.perf_counter()
@@ -242,11 +277,27 @@ class DesktopController:
             backend = CalibratedBackend(backend, Calibration(temperatures))
             if thresholds is not None:
                 settings = Settings(act_at={**Settings().act_at, **thresholds})
-        agent: Agent | ReasoningAgent = Agent(self._app_spec.app, backend, settings)
-        if self._reasoning:
-            agent = ReasoningAgent(agent, app=self._app_spec.app, split=True)
+        agent = Agent(self._app_spec.app, backend, settings)
         elapsed = (time.perf_counter() - t0) * 1000.0
         return agent, elapsed
+
+    def _wrap(self, agent: Agent, reasoning: bool | None = None,
+              known_cases: bool | None = None) -> Agent | ReasoningAgent:
+        """Wrap the base agent in the reasoning layer the options ask for; cheap, no model load."""
+        reasoning = self._reasoning if reasoning is None else reasoning
+        known_cases = self._known_cases if known_cases is None else known_cases
+        if not (reasoning or known_cases):
+            return agent
+        store = None
+        if known_cases:
+            if self._known_case_store is None:
+                self._known_case_store = KnownCaseStore(self._known_cases_path, fuzzy=True)
+            store = self._known_case_store
+        return ReasoningAgent(agent, app=self._app_spec.app, known_cases=store, split=True, search=True)
+
+    def _options(self) -> dict:
+        return {"reasoning": self._reasoning, "knownCases": self._known_cases,
+                "knownCasesAvailable": self._known_cases_path is not None}
 
     def _base_backend(self) -> Backend:
         """The backend the agent asks: its trace holds every decision of a request."""
@@ -327,14 +378,14 @@ class DesktopController:
                     "totalQuestions": sum(r["questionCount"] for r in self.request_history),
                     "samples": list(self.rss_samples),
                     "recentLatencies": [r["latencyMs"] for r in self.request_history],
-                    "lastRequest": self.last_request}
+                    "lastRequest": self.last_request, "options": self._options()}
 
     def _state_payload(self) -> dict:
         headers, rows = self._app_spec.view_state(self._session.state)
         return {"ok": True, "headers": headers, "rows": rows,
                 "snapshot": self._app_spec.app.snapshot(self._session.state),
                 "models": self._model_list(), "activeModel": self._model_key, "history": list(self.history),
-                "pending": self._pending(), "telemetry": self._telemetry()}
+                "pending": self._pending(), "options": self._options(), "telemetry": self._telemetry()}
 
 
 class DesktopBridge:
@@ -364,6 +415,9 @@ class DesktopBridge:
     def switch_model(self, model_key: str) -> dict:
         return self._controller.switch_model(model_key)
 
+    def set_options(self, reasoning: bool | None = None, known_cases: bool | None = None) -> dict:
+        return self._controller.set_options(reasoning, known_cases)
+
     def poll_telemetry(self) -> dict:
         return self._controller.poll_telemetry()
 
@@ -378,7 +432,16 @@ def _routes(controller: DesktopController) -> dict[tuple[str, str], object]:
         ("POST", "/api/toggle_todo"): lambda body: controller.toggle_todo(int(body.get("taskId", 0))),
         ("POST", "/api/reset"): lambda body: controller.reset_state(),
         ("POST", "/api/switch_model"): lambda body: controller.switch_model(str(body.get("model", ""))),
+        ("POST", "/api/options"): lambda body: controller.set_options(_optional_bool(body, "reasoning"),
+                                                                      _optional_bool(body, "knownCases")),
     }
+
+
+def _optional_bool(body: dict, key: str) -> bool | None:
+    value = body.get(key)
+    if value is not None and not isinstance(value, bool):
+        raise TypeError(f"{key} must be true, false or null")
+    return value
 
 
 class _Handler(SimpleHTTPRequestHandler):
@@ -456,8 +519,9 @@ def start_ui_server(ui_dir: Path, controller: DesktopController, port: int = 0,
 
 def launch_desktop(app_name: str = "todo", model_key: str | None = None, glass: str = "clear",
                    reasoning: bool = False, session_file: Path | None = None, browser: bool = False,
-                   port: int = 0) -> None:
-    controller = DesktopController(app_name, model_key, glass, reasoning, session_file)
+                   port: int = 0, known_cases: bool = False, known_cases_file: Path | None = None) -> None:
+    controller = DesktopController(app_name, model_key, glass, reasoning, session_file,
+                                   known_cases=known_cases, known_cases_file=known_cases_file)
     if not browser:
         try:
             import webview
@@ -487,12 +551,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", choices=MODEL_ORDER, help="default: the first available of crivo, laya, lexical")
     parser.add_argument("--glass", choices=GLASS_MODES, default="clear")
     parser.add_argument("--reasoning", action="store_true", help="run the reasoning layer")
+    parser.add_argument("--known-cases", action="store_true",
+                        help="replay the bundled known-case store (implies --reasoning)")
+    parser.add_argument("--known-cases-file", type=Path, metavar="PATH",
+                        help="custom known-cases JSON (implies --known-cases and --reasoning)")
     parser.add_argument("--session-file", type=Path, help="JSON session file kept across restarts")
     parser.add_argument("--browser", action="store_true", help="open a browser tab instead of a window")
     parser.add_argument("--port", type=int, default=0, help="local port (default: any free port)")
     args = parser.parse_args(argv)
     try:
-        launch_desktop(args.app, args.model, args.glass, args.reasoning, args.session_file, args.browser, args.port)
+        launch_desktop(args.app, args.model, args.glass, args.reasoning, args.session_file, args.browser, args.port,
+                       args.known_cases, args.known_cases_file)
     except ValueError as error:
         parser.error(str(error))
     return 0

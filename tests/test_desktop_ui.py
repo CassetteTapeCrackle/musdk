@@ -16,6 +16,7 @@ import pytest
 
 from musdk.runtime.agent import Agent, Settings
 from musdk.runtime.decision import Backend, Decision
+from musdk.runtime.reasoning import ReasoningAgent
 
 UI_DIR = Path(__file__).resolve().parents[1] / "ui"
 _spec = importlib.util.spec_from_file_location("musdk_desktop_ui", UI_DIR / "app.py")
@@ -213,7 +214,7 @@ def test_ui_server_serves_the_demo_page_widget_and_components():
 
 def test_bridge_exposes_the_controller_methods():
     names = ["get_bootstrap", "send_message", "confirm_pending", "cancel_pending", "toggle_todo",
-             "reset_state", "switch_model", "poll_telemetry"]
+             "reset_state", "switch_model", "set_options", "poll_telemetry"]
     bridge = ui_app.DesktopBridge(_controller())
     assert all(callable(getattr(bridge, name)) for name in names)
     assert bridge.get_bootstrap()["ok"]
@@ -291,3 +292,55 @@ def test_pending_includes_risk_and_preserves_zero_target_id():
     pending = controller._pending()
     assert pending is not None
     assert pending["risk"] == "delete" and pending["targetId"] == 0
+
+
+def test_set_options_reasoning_wraps_the_agent_without_reloading_the_model(monkeypatch):
+    controller = _controller()
+    base = controller._base_agent
+    calls = []
+    monkeypatch.setattr(ui_app, "build_backend", lambda *args: calls.append(args))
+    on = controller.set_options(reasoning=True)
+    assert on["ok"] and on["options"] == {"reasoning": True, "knownCases": False, "knownCasesAvailable": True}
+    assert isinstance(controller._agent, ReasoningAgent) and controller._agent.agent is base
+    assert controller._agent.known_cases is None
+    off = controller.set_options(reasoning=False)
+    assert off["options"]["reasoning"] is False and controller._agent is base
+    assert calls == []
+
+
+@pytest.mark.parametrize("app_name", ["todo", "table"])
+def test_set_options_known_cases_loads_the_bundled_store_and_implies_reasoning(app_name):
+    controller = _controller(app_name)
+    on = controller.set_options(known_cases=True)
+    assert on["options"]["reasoning"] is True and on["options"]["knownCases"] is True
+    store = controller._agent.known_cases
+    assert store.path == ui_app.bundled_known_cases(app_name) and store.fuzzy
+    off = controller.set_options(reasoning=False)
+    assert off["options"]["reasoning"] is False and off["options"]["knownCases"] is False
+    assert controller._agent is controller._base_agent
+    assert controller.set_options(known_cases=True) and controller._agent.known_cases is store  # cached
+
+
+def test_set_options_refuses_known_cases_without_a_file(monkeypatch):
+    monkeypatch.setattr(ui_app, "bundled_known_cases", lambda app_name: None)
+    controller = _controller()
+    refused = controller.set_options(known_cases=True)
+    assert refused == {"ok": False, "error": "No known-cases file is available for this app."}
+    assert controller.get_bootstrap()["options"]["knownCasesAvailable"] is False
+
+
+def test_ui_server_post_options_updates_bootstrap_and_telemetry():
+    server, url = ui_app.start_ui_server(UI_DIR, _controller())
+    try:
+        body = json.dumps({"reasoning": None, "knownCases": True}).encode()
+        request = urllib.request.Request(url + "api/options", data=body, method="POST",
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request) as response:
+            assert json.load(response)["options"]["knownCases"] is True
+        with urllib.request.urlopen(url + "api/bootstrap") as response:
+            assert json.load(response)["options"]["reasoning"] is True
+        with urllib.request.urlopen(url + "api/telemetry") as response:
+            assert json.load(response)["telemetry"]["options"]["knownCases"] is True
+    finally:
+        server.shutdown()
+        server.server_close()

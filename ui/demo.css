@@ -165,6 +165,15 @@ button {
   vertical-align: middle;
 }
 
+.seg button:disabled {
+  color: var(--ink-faint);
+  cursor: not-allowed;
+}
+
+.seg button:disabled:hover {
+  background: transparent;
+}
+
 .seg[aria-busy="true"] button {
   cursor: progress;
 }

@@ -21,6 +21,7 @@ const HTTP_ROUTES = {
   toggle_todo: (taskId) => ["POST", "/api/toggle_todo", { taskId }],
   reset_state: () => ["POST", "/api/reset", {}],
   switch_model: (model) => ["POST", "/api/switch_model", { model }],
+  set_options: (reasoning, knownCases) => ["POST", "/api/options", { reasoning, knownCases }],
 };
 
 function pywebviewApi() {
@@ -84,6 +85,7 @@ const ui = {
   metaByIndex: new Map(), // history index of an assistant reply -> its meta line
   previousItems: null, // id -> JSON of the last rendered task or row
   switching: false,
+  settingOptions: false,
   panelOpen: false,
   polling: false,
 };
@@ -233,6 +235,38 @@ async function chooseModel(model) {
   }
 }
 
+// Reasoning options ------------------------------------------------------------------------------
+
+const KNOWN_CASES_TITLE = "Known cases: replay saved tool calls for requests in the bundled known-case cache";
+
+function renderOptions() {
+  const options = ui.payload.options || {};
+  const reasoningBtn = $("reasoning-btn");
+  const knownBtn = $("known-cases-btn");
+  $("option-toggles").setAttribute("aria-busy", String(ui.settingOptions));
+  reasoningBtn.setAttribute("aria-pressed", String(Boolean(options.reasoning)));
+  knownBtn.setAttribute("aria-pressed", String(Boolean(options.knownCases)));
+  knownBtn.disabled = !options.knownCasesAvailable;
+  knownBtn.title = options.knownCasesAvailable ? KNOWN_CASES_TITLE : "No known-cases file is available for this app";
+}
+
+// Each toggle sends only its own option (the other stays null); the backend keeps them consistent.
+async function setOption(reasoning, knownCases) {
+  if (ui.settingOptions) return;
+  ui.settingOptions = true;
+  renderOptions();
+  try {
+    const result = await call("set_options", reasoning, knownCases);
+    if (result.ok === false) showBanner(result.error || "Could not change the options.", "");
+    else render(result);
+  } catch (error) {
+    showBanner(`Could not change the options: ${error.message || error}`, "");
+  } finally {
+    ui.settingOptions = false;
+    renderOptions();
+  }
+}
+
 function showBanner(text, code) {
   $("banner-text").textContent = text;
   $("banner-code").textContent = code;
@@ -303,6 +337,7 @@ function render(payload) {
   if ((payload.history || []).length === 0) ui.metaByIndex.clear();
   renderView();
   renderModels();
+  renderOptions();
   renderWidget();
   if (payload.telemetry) renderTelemetry(payload.telemetry);
   refreshBackdrop();
@@ -505,6 +540,9 @@ function renderTelemetry(telemetry) {
   $("m-backend").textContent = telemetry.activeBackend;
   $("m-disk").textContent = telemetry.activeModelDiskMib ? mib(telemetry.activeModelDiskMib) : "built in";
   $("m-load").textContent = duration(telemetry.modelLoadMs);
+  const options = telemetry.options || {};
+  $("m-reasoning").textContent = options.reasoning ? "on" : "off";
+  $("m-known-cases").textContent = options.knownCases ? "on" : "off";
   const r = telemetry.lastRequest;
   $("m-latency").textContent = r ? duration(r.latencyMs) : "--";
   $("m-perq").textContent = r && r.questionCount ? `${duration(r.latencyMs / r.questionCount)} / question` : "--";
@@ -558,6 +596,8 @@ function wireControls() {
     run(() => call("reset_state"));
   });
   $("stats-btn").addEventListener("click", () => setPanelOpen(!ui.panelOpen));
+  $("reasoning-btn").addEventListener("click", () => setOption(!ui.payload.options?.reasoning, null));
+  $("known-cases-btn").addEventListener("click", () => setOption(null, !ui.payload.options?.knownCases));
   panelEl.addEventListener("transitionend", (event) => {
     if (event.target !== panelEl || event.propertyName !== "width") return;
     refreshBackdrop();
