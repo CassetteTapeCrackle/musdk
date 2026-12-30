@@ -64,12 +64,47 @@ def test_discover_models_lists_the_three_models_and_lexical_is_always_available(
     models = {model.key: model for model in ui_app.discover_models()}
     assert list(models) == ["crivo", "laya", "lexical"]
     assert models["crivo"].manifest_name == "crivo-68m-v2-onnx-int8"
+    assert models["laya"].manifest_name == "laya-v2-pruned2-onnx-int8"
     assert models["laya"].backend == "laya-onnx"
     assert models["crivo"].disk_mib > 0
     lexical = models["lexical"]
     assert lexical.installed and lexical.available and lexical.manifest_name is None
     for key in ("crivo", "laya"):
         assert models[key].available or models[key].hint
+
+
+def test_discover_models_falls_back_to_base_starters_for_table(monkeypatch):
+    monkeypatch.setattr(ui_app.manifest, "is_installed", lambda _name: False)
+    models = {model.key: model for model in ui_app.discover_models("table")}
+    assert list(models) == ["crivo", "laya", "lexical"]
+    assert models["crivo"].manifest_name == "crivo-68m-base-onnx-int8"
+    assert models["laya"].manifest_name == "laya-base-onnx-int8"
+    assert models["crivo"].calibration is None and models["laya"].calibration is None
+    assert models["crivo"].hint == "musdk models fetch crivo-68m-base-onnx-int8"
+    assert models["laya"].hint == "musdk models fetch laya-base-onnx-int8"
+    controller = _controller("table")
+    assert controller._models["crivo"].manifest_name == "crivo-68m-base-onnx-int8"
+    assert controller._models["laya"].manifest_name == "laya-base-onnx-int8"
+
+
+def test_discover_models_skips_unpublished_app_entry_and_uses_published_base(monkeypatch):
+    from dataclasses import replace
+
+    entries = ui_app.manifest.load_manifest()
+    draft_table = replace(entries["crivo-68m-v2-onnx-int8"], name="crivo-68m-table-draft",
+                          app="table", status="unreleased")
+    monkeypatch.setattr(ui_app.manifest, "load_manifest",
+                        lambda: {"crivo-68m-table-draft": draft_table, **entries})
+    models = {model.key: model for model in ui_app.discover_models("table")}
+    assert models["crivo"].manifest_name == "crivo-68m-base-onnx-int8"
+
+
+def test_discover_models_handles_empty_manifest_and_defaults_to_lexical(monkeypatch):
+    monkeypatch.setattr(ui_app.manifest, "load_manifest", dict)
+    models = ui_app.discover_models("table")
+    assert [model.key for model in models] == ["lexical"]
+    controller = ui_app.DesktopController("table", today=TODAY)
+    assert controller._model_key == "lexical"
 
 
 @pytest.mark.parametrize("app_name", ["todo", "table"])
