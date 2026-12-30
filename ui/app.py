@@ -105,22 +105,39 @@ class ModelInfo:
     hint: str = ""
 
 
-def discover_models() -> list[ModelInfo]:
-    """The models the demo can switch between, with whether each can load on this machine."""
+_MODEL_FAMILIES = (("crivo", "Crivo 68M"), ("laya", "Laya"))
+
+
+def _pick_manifest_entry(entries: dict[str, manifest.ModelEntry], family: str,
+                         app_name: str) -> manifest.ModelEntry | None:
+    """Published manifest entry for family: exact app match first, else general base (app is None)."""
+    published = [entry for entry in entries.values()
+                 if entry.family == family and entry.status == "published"]
+    for wanted_app in (app_name, None):
+        match = next((entry for entry in published if entry.app == wanted_app), None)
+        if match is not None:
+            return match
+    return None
+
+
+def discover_models(app_name: str = "todo") -> list[ModelInfo]:
+    """The models the demo can switch between for app_name, with whether each can load on this machine."""
     entries = manifest.load_manifest()
     has_onnxruntime = importlib.util.find_spec("onnxruntime") is not None
     models = []
-    for key, label, name in (("crivo", "Crivo 68M", "crivo-68m-v2-onnx-int8"),
-                             ("laya", "Laya", "laya-v2-pruned2-onnx-int8")):
-        entry = entries[name]
-        installed = manifest.is_installed(name)
+    for key, label in _MODEL_FAMILIES:
+        entry = _pick_manifest_entry(entries, key, app_name)
+        if entry is None:
+            continue
+        installed = manifest.is_installed(entry.name)
         hint = ""
         if not installed:
-            hint = f"musdk models fetch {name}"
+            hint = f"musdk models fetch {entry.name}"
         elif not has_onnxruntime:
             hint = "uv sync --extra model"
         calibration = str(RESOURCE_DIRS["configs"] / entry.calibration) if entry.calibration else None
-        models.append(ModelInfo(key, label, name, entry.backend, round(entry.archive_size / (1024 * 1024), 1),
+        models.append(ModelInfo(key, label, entry.name, entry.backend,
+                                round(entry.archive_size / (1024 * 1024), 1),
                                 entry.license, calibration, installed, installed and has_onnxruntime, hint))
     models.append(ModelInfo("lexical", "Lexical", None, "lexical", 0, "AGPL-3.0-only", None, True, True))
     return models
@@ -149,9 +166,9 @@ class DesktopController:
         self._fixed_today = today
         self._lock = threading.Lock()
         self._telemetry_lock = threading.Lock()
-        self._models = {model.key: model for model in discover_models()}
+        self._models = {model.key: model for model in discover_models(app_name)}
         if model_key is None:
-            model_key = next(key for key in MODEL_ORDER if self._models[key].available)
+            model_key = next(key for key in MODEL_ORDER if key in self._models and self._models[key].available)
         problem = self._model_problem(model_key)
         if problem:
             raise ValueError(problem)

@@ -16,6 +16,8 @@ Options, for either app:
 
 - `--browser`: open a browser tab on a local server instead of a window. Needs no pywebview.
 - `--model crivo|laya|lexical`: the starting model. The default is the first one installed.
+  Each app picks its dedicated manifest checkpoint when one exists (for `todo`) and falls back to
+  the general base starter (`crivo-68m-base-onnx-int8`, `laya-base-onnx-int8`) otherwise (for `table`).
   Crivo and Laya need their ONNX weights (`musdk models fetch <name>`) and `uv sync --extra model`.
   The model switcher in the top bar shows the exact command for a model that is not installed yet.
 - `--glass clear|white`: the widget finish. Clear is the default; the top bar toggles it live.
