@@ -6,10 +6,10 @@ calibrated probabilities, plain Python code runs the loop and executes the tools
 reasoning layer handles the cases where the model is unsure. The agent asks when it is unsure and
 declines what the app cannot do.
 
-Status: alpha (`0.1.0a2`). The command line, the app contract and the pipeline work. The two example
-model archives are served from the `v0.1.0a1` GitHub Release (see [docs/models.md](https://github.com/CassetteTapeCrackle/musdk/blob/main/docs/models.md)).
-Both are fine-tuned for the to-do app only: they are examples, not general-purpose models (see
-the Models section below).
+Status: alpha (`0.1.0a2`). The command line, the app contract and the pipeline work. Four ONNX
+model archives are published on GitHub Releases: two general base starter models on `v0.1.0a2`
+(`laya-base-onnx-int8`, `crivo-68m-base-onnx-int8`) and two `todo`-only example fine-tunes on
+`v0.1.0a1` (see [docs/models.md](https://github.com/CassetteTapeCrackle/musdk/blob/main/docs/models.md)).
 
 ## Install
 
@@ -43,8 +43,8 @@ Fine-tuning a Laya or Crivo model needs `[train]` and a base model from Hugging 
 
 `check` validates a labelled dataset against the app contract and replays it with a perfect oracle.
 `eval` runs a decision backend on it. The lexical backend is a word-overlap baseline that needs no
-model, so everything above except `serve` runs on a fresh install. `doctor` exits 0 even when a
-package or resource is missing: read its `packages` and `resources` lines.
+model, so everything above except `serve` runs on a fresh install. `doctor` exits 1 if a bundled
+resource or checked model is broken, and lists optional packages as `yes` or `no`.
 
 ## Commands
 
@@ -91,10 +91,15 @@ and read-only questions need a `query_hook` you write.
 
 Model artifacts are not part of the wheel. `musdk models list` shows what the manifest knows,
 `musdk models fetch NAME` installs one into your user cache after verifying its checksums, and
-`musdk doctor --model NAME --verify` checks it again. The two entries, `crivo-68m-v2-onnx-int8` and
-`laya-v2-pruned2-onnx-int8`, are example fine-tunes for the to-do (`todo`) app and its calibrations
-only. They are not general-purpose starters, and no general-purpose ONNX model is published. For a
-new app, fine-tune a base model from Hugging Face (`convaiinnovations/laya`,
+`musdk doctor --model NAME --verify` checks it again. Four models are published:
+
+- **General base starters (`v0.1.0a2`):** `laya-base-onnx-int8` (Apache-2.0) and
+  `crivo-68m-base-onnx-int8` (CC-BY-NC-4.0), un-fine-tuned ONNX starters for trying Tier 1 or
+  Tier 2 calibration on any new app without PyTorch.
+- **To-do example fine-tunes (`v0.1.0a1`):** `laya-v2-pruned2-onnx-int8` and
+  `crivo-68m-v2-onnx-int8` (and their `v2` calibration configs), fine-tuned for the `todo` app only.
+
+For Tier 3 (app-specific fine-tuning), fine-tune a base model from Hugging Face (`convaiinnovations/laya`,
 `tardellirs/crivo-68m`) with the bundled trainers (`finetune_laya.py`, `finetune_crivo.py`) and build
 your own artifact. A third ONNX backend, `bekko`, runs a Bekko model folder. Details and licenses: [docs/models.md](https://github.com/CassetteTapeCrackle/musdk/blob/main/docs/models.md). Runnable examples ship in `musdk resources examples` (`README.md` there).
 
