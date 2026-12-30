@@ -203,7 +203,7 @@ def _stock_spec() -> AppSpec:
     app = App(
         name="stock", description="Stock bins.", tools=tools,
         run=lambda state, tool, args: state, snapshot=_StockState.snapshot,
-        item_options={},
+        item_options={"bin": lambda state: [], "label": lambda state: []},
     )
     return AppSpec("stock", app, _StockState(), {tool.name: tool for tool in tools}, lambda snapshot: _StockState())
 

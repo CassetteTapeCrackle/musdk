@@ -3,12 +3,15 @@
 import os
 import subprocess
 import sys
+import warnings
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 from musdk.apps import table, todo
 from musdk.contract.registry import APP_NAMES, get_app, resolve_app
-from musdk.contract.schema import App, Arg
+from musdk.contract.schema import App, Arg, Tool
 from musdk.runtime.compiler import value_options
 from musdk.runtime.reasoning import _pronoun, split_request
 
@@ -119,3 +122,49 @@ def test_table_does_not_inherit_todo_pronoun_lookahead_but_todo_still_rewrites_i
     assert _pronoun("task", todo_follow).search("set that due friday") is not None
     assert _pronoun("task", todo_follow).search("mark that done") is not None
     assert _pronoun("row", ()).search("move that to the top") is not None
+
+
+def _app(tools=table.TOOLS, item_options=None):
+    options = table.APP.item_options if item_options is None else item_options
+    return App("probe", "probe", tuple(tools), table.run, table.TableState.snapshot, options)
+
+
+def test_arg_rejects_an_unknown_value_type_at_construction():
+    with pytest.raises(ValueError, match="value_type"):
+        Arg("count", "text", value_type="float")
+    assert Arg("count", "text", value_type="int").value_type == "int"
+
+
+def test_app_rejects_duplicate_tool_names():
+    tool = Tool("ping", "ping", "add", ())
+    with pytest.raises(ValueError, match="duplicate tool names: ping"):
+        _app((tool, tool))
+
+
+def test_app_rejects_more_than_63_tools_and_accepts_63():
+    tools = [Tool(f"tool_{i}", "t", "add", ()) for i in range(64)]
+    with pytest.raises(ValueError, match="64 options"):
+        _app(tools)
+    assert len(_app(tools[:63]).tools) == 63
+
+
+def test_app_rejects_an_arg_kind_missing_from_item_options():
+    tool = Tool("pin", "pin", "edit", (Arg("note", "note"),))
+    with pytest.raises(ValueError, match="kind 'note'"):
+        _app((tool,))
+    assert _app((tool,), {"note": lambda state: []}).tools == (tool,)
+
+
+def test_value_options_rejects_an_unknown_kind_with_a_value_error():
+    with pytest.raises(ValueError, match="kind 'note'"):
+        value_options(Arg("note", "note"), "pin it", None, MONDAY, {})
+
+
+def test_value_options_warns_when_it_truncates_more_than_63_items():
+    items = [(f"item {i}", i) for i in range(70)]
+    with pytest.warns(UserWarning, match="first 63"):
+        options = value_options(Arg("item", "item"), "x", None, MONDAY, {"item": lambda state: items})
+    assert len(options) == 63
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert len(value_options(Arg("item", "item"), "x", None, MONDAY, {"item": lambda s: items[:63]})) == 63

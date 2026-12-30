@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -18,6 +19,11 @@ from datetime import date
 from musdk.apps import table, todo
 from musdk.apps.todo import query as todo_query
 from musdk.contract.schema import App, Tool
+
+
+class PluginLoadError(RuntimeError):
+    """A plugin could not be loaded. The message names the source (an environment variable or an
+    entry point and its distribution), the module and the underlying error."""
 
 
 def _app_snapshot(snapshot: Mapping[str, object]) -> Mapping[str, object]:
@@ -93,7 +99,7 @@ class AppSpec:
 
 
 APPS_BY_NAME: dict[str, AppSpec] = {}
-APP_NAMES: tuple[str, ...] = ()
+APP_NAMES: tuple[str, ...] = ()  # kept for callers that bound it; app_names() is always live
 
 
 def register_app(spec: AppSpec) -> None:
@@ -118,32 +124,73 @@ register_app(AppSpec(
 ))
 
 
+def app_names() -> tuple[str, ...]:
+    """The names of the registered apps now, plugins included. Call it when building a parser."""
+    return tuple(APPS_BY_NAME)
+
+
 def get_app(name: str) -> AppSpec:
     try:
         return APPS_BY_NAME[name]
     except KeyError:
-        raise ValueError(f"unknown app {name!r}; choose from {', '.join(APP_NAMES)}") from None
+        raise ValueError(f"unknown app {name!r}; choose from {', '.join(app_names())}") from None
 
 
 def resolve_app(app: AppSpec | App | str | None = None) -> AppSpec:
     """The spec for a spec, a registry name or None (the todo app). A bare App gets its registered
-    spec (matched by identity, then by name), or a spec with only generic hooks."""
+    spec (matched by identity, the spec named like the app first, then by name), or a spec with
+    only generic hooks."""
     if isinstance(app, AppSpec):
         return app
     if isinstance(app, App):
-        registered = next((spec for spec in APPS_BY_NAME.values() if spec.app is app),
-                          APPS_BY_NAME.get(app.name))
+        sharing = [spec for spec in APPS_BY_NAME.values() if spec.app is app]
+        registered = next((spec for spec in sharing if spec.name == app.name),
+                          sharing[0] if sharing else APPS_BY_NAME.get(app.name))
         if registered is not None:
             return registered
         return AppSpec(app.name, app, None, {tool.name: tool for tool in app.tools}, _no_state_from_snapshot)
     return get_app("todo" if app is None else app)
 
 
+def _plugin_error(source: str, name: str, exc: Exception) -> PluginLoadError:
+    return PluginLoadError(f"app plugin {name!r} from {source} failed to load: {type(exc).__name__}: {exc}")
+
+
+def _register_loaded(loaded: object) -> str | None:
+    """Register an AppSpec, or call a callable and register the AppSpec it returns.
+    Returns what was seen when it was neither, for the "registered no app" warning."""
+    if isinstance(loaded, AppSpec):
+        register_app(loaded)
+    elif callable(loaded):
+        result = loaded()
+        if isinstance(result, AppSpec):
+            register_app(result)
+        elif result is not None:
+            return f"its callable returned {type(result).__name__}, not an AppSpec"
+    return None
+
+
+def _warn_if_nothing_registered(before: dict[str, AppSpec], source: str, name: str, why: str | None) -> None:
+    if APPS_BY_NAME != before:
+        return
+    detail = f" ({why})" if why else ""
+    warnings.warn(f"app plugin {name!r} from {source} registered no new app{detail}; "
+                  "it must call register_app, or be or return an AppSpec", UserWarning, stacklevel=3)
+
+
 def _load_plugins() -> None:
-    """Import the app modules named in MUSDK_APPS and load the "musdk.apps" entry
-    points; each registers its app with register_app. A loaded entry point that is callable is called."""
-    for module in filter(None, (name.strip() for name in os.environ.get("MUSDK_APPS", "").split(","))):
-        importlib.import_module(module)
+    """Import the app modules named in MUSDK_APPS and load the "musdk.apps" entry points.
+    A module registers its app with register_app. An entry point may be a module, an AppSpec, or a
+    callable that registers an app or returns an AppSpec. A failure raises PluginLoadError naming the
+    source and plugin; a plugin that registers nothing new warns."""
+    modules = (name.strip() for name in os.environ.get("MUSDK_APPS", "").split(","))
+    for module in dict.fromkeys(filter(None, modules)):
+        before = dict(APPS_BY_NAME)
+        try:
+            importlib.import_module(module)
+        except Exception as exc:
+            raise _plugin_error("MUSDK_APPS", module, exc) from exc
+        _warn_if_nothing_registered(before, "MUSDK_APPS", module, None)
     try:
         from importlib.metadata import entry_points
 
@@ -151,9 +198,14 @@ def _load_plugins() -> None:
     except (ImportError, TypeError):
         return
     for plugin in plugins:
-        loaded = plugin.load()
-        if callable(loaded):
-            loaded()
+        dist = getattr(plugin, "dist", None)
+        source = f"the musdk.apps entry point {plugin.value!r}, distribution {getattr(dist, 'name', 'unknown')!r}"
+        before = dict(APPS_BY_NAME)
+        try:
+            why = _register_loaded(plugin.load())
+        except Exception as exc:
+            raise _plugin_error(source, plugin.name, exc) from exc
+        _warn_if_nothing_registered(before, source, plugin.name, why)
 
 
 _load_plugins()
