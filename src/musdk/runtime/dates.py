@@ -33,22 +33,157 @@ _PATTERNS = [
 ]
 
 
-def date_candidates(text: str, today: date) -> list[Option]:
-    """Every date the request writes, as (label, date), in order of appearance, one per date."""
-    found: list[tuple[int, str, date, str | None, bool]] = []
-    lower = text.lower()
+def _quote_pattern(opener: str, closer: str) -> str:
+    """One quote form: escapes are kept inside the span, and an apostrophe between two word characters
+    is part of it, so "Bob's party" and 'Don't panic' are read whole."""
+    inner = rf"\\.|[^{re.escape(closer)}\\]"
+    if opener in "'‘":
+        inner += rf"|(?<=\w){re.escape(closer)}(?=\w)"
+    return rf"{re.escape(opener)}((?:{inner}){{1,200}}){re.escape(closer)}"
+
+
+# A quoted span, quote marks included. A quote does not open right after a word character, nor close
+# right before one, so "I'm" is not a quote. Shared with candidates.py.
+QUOTED_SPAN = re.compile(r"(?<!\w)(?:" + "|".join(
+    _quote_pattern(opener, closer) for opener, closer in
+    [('"', '"'), ("'", "'"), ("`", "`"), ("“", "”"), ("‘", "’")]) + r")(?!\w)")
+_TOKEN = re.compile(r"[A-Za-z]+")
+# Words written before a date that belong to it when a date is cut out of the text ("due friday").
+DATE_LEAD_WORDS = ("on", "by", "due", "for", "until", "till", "before")
+_DATE_WORDS = (*WEEKDAYS, *MONTHS, "today", "tonight", "tomorrow")
+# Real words one edit away from a date word: they are never read as a misspelled date.
+_NEVER_SNAP = frozenset({
+    "match", "marsh", "larch", "parch", "sundae", "sundry", "toady", "toddy", "frida", "deceiver",
+})
+_SnapMap = list[tuple[int, int]]
+
+
+def date_spans(text: str, today: date) -> list[tuple[int, int, str, date]]:
+    """Where the text writes a date, as (start, end, written, date) in order of appearance.
+
+    start and end index text itself, also when a misspelled date word was read ("saturady"). An
+    ambiguous phrase gives one tuple per reading, with the same span.
+    """
+    return [(start, end, text[start:end], day) for start, end, _, day, _, _ in _found(text, today)]
+
+
+def mask_date_spans(text: str, today: date | None = None, lead_words: tuple[str, ...] = DATE_LEAD_WORDS,
+                    fill: str = ";") -> str:
+    """The text with every date phrase and the lead words just before it ("on", "due") blanked out.
+
+    The result has the length of text: each phrase becomes fill followed by spaces, so positions in
+    the masked text are positions in text.
+    """
+    spans = sorted({(start, end) for start, end, *_ in _found(text, today or date.today())})
+    lead = re.compile(r"(?:\b(?:" + "|".join(map(re.escape, lead_words)) + r")\s+)+$", re.IGNORECASE) \
+        if lead_words else None
+    out = list(text)
+    for start, end in spans:
+        if lead is not None:
+            match = lead.search(text[:start])
+            if match is not None:
+                start = match.start()
+        out[start:end] = fill + " " * (end - start - 1)
+    return "".join(out)
+
+
+def normalize_date_typos(text: str) -> str:
+    """The text with misspelled date words outside quotes written correctly ("wendsday" -> "wednesday")."""
+    return _normalized(text)[0]
+
+
+def snap_date_word(word: str) -> str:
+    """The date word a single token misspells, lowercased, or the token lowercased if it is none.
+
+    One edit (a transposition counts as one) is allowed for words of 5 to 7 letters, two edits for a
+    target of 8 or more letters with the same first letter. A tie between targets, a real word in
+    _NEVER_SNAP or a word that is already a date word is left as it is.
+    """
+    lower = word.lower()
+    if lower in _DATE_WORDS or lower in _NEVER_SNAP or len(lower) < 5:
+        return lower
+    best: list[tuple[int, str]] = []
+    for target in _DATE_WORDS:
+        if lower == f"{target}s":
+            continue
+        if target in MONTHS and len(target) < 6:
+            continue
+        if abs(len(target) - len(lower)) > 2:
+            continue
+        distance = _edit_distance(lower, target)
+        near = distance <= 1 and len(lower) <= 7
+        far = distance <= 2 and len(target) >= 8 and lower[0] == target[0]
+        if near or far:
+            best.append((distance, target))
+    best.sort()
+    if not best or (len(best) > 1 and best[0][0] == best[1][0]):
+        return lower
+    return best[0][1]
+
+
+def _edit_distance(a: str, b: str) -> int:
+    """Optimal string alignment distance: insertions, deletions, substitutions, adjacent swaps."""
+    previous2: list[int] = []
+    previous = list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        current = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                current[j] = min(current[j], previous2[j - 2] + 1)
+        previous2, previous = previous, current
+    return previous[len(b)]
+
+
+def _normalized(text: str) -> tuple[str, _SnapMap]:
+    """The text with date typos fixed, and for each of its characters the (start, end) it came from."""
+    quoted = [(m.start(), m.end()) for m in QUOTED_SPAN.finditer(text)]
+    parts: list[str] = []
+    source: _SnapMap = []
+    position = 0
+    for token in _TOKEN.finditer(text):
+        if any(start <= token.start() < end for start, end in quoted):
+            continue
+        snapped = snap_date_word(token.group(0))
+        if snapped == token.group(0).lower():
+            continue
+        parts.append(text[position:token.start()])
+        source += [(i, i + 1) for i in range(position, token.start())]
+        parts.append(snapped)
+        source += [(token.start(), token.end())] * len(snapped)
+        position = token.end()
+    parts.append(text[position:])
+    source += [(i, i + 1) for i in range(position, len(text))]
+    return "".join(parts), source
+
+
+def _found(text: str, today: date) -> list[tuple[int, int, str, date, str | None, bool]]:
+    """Every reading as (start, end, written, date, note, ambiguous); start and end index text and
+    written is that span of text in lowercase, as the user wrote it."""
+    normalized, source = _normalized(text)
+    # Lowercased one character at a time, so positions stay those of normalized ("İ" grows when lowered).
+    lower = "".join(c.lower() if len(c.lower()) == 1 else c for c in normalized)
+    found = []
     for pattern_name, pattern in _PATTERNS:
         for match in pattern.finditer(lower):
             readings = list(dict.fromkeys(_readings(pattern_name, match, today)))
             notes = _reading_notes(pattern_name, len(readings))
+            start, end = source[match.start()][0], source[match.end() - 1][1]
             for index, day in enumerate(readings):
                 note = notes[index] if notes else None
-                found.append((match.start(), match.group(0), day, note, len(readings) > 1))
+                found.append((start, end, text[start:end].lower(), day, note, len(readings) > 1))
+    return sorted(found, key=lambda item: item[0])
+
+
+def date_candidates(text: str, today: date) -> list[Option]:
+    """Every date the request writes, as (label, date), in order of appearance, one per date."""
+    found = _found(text, today)
     # Every reading of an ambiguous phrase stays, so its group survives another phrase naming the same
     # day; a single reading is dropped when its day is already offered.
-    taken = {day for _, _, day, _, ambiguous in found if ambiguous}
+    taken = {day for _, _, _, day, _, ambiguous in found if ambiguous}
     options = []
-    for _, written, day, note, ambiguous in sorted(found, key=lambda f: f[0]):
+    for _, _, written, day, note, ambiguous in found:
         if day not in taken or ambiguous:
             taken.add(day)
             prefix = f"{note}: " if note else ""

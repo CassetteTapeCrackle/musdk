@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MuSDK UI components: Liquid Glass widget</title>
+  <link rel="stylesheet" href="./src/musdkWidget.css">
+  <style>
+    :root {
+      color-scheme: light;
+      font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+
+    body {
+      margin: 0;
+      padding: 40px 32px 64px;
+      background: #e9e6df;
+      color: #1b1b1f;
+    }
+
+    header.page {
+      max-width: 1180px;
+      margin: 0 auto 28px;
+    }
+
+    header.page h1 {
+      margin: 0 0 6px;
+      font-size: 26px;
+      letter-spacing: -0.02em;
+    }
+
+    header.page p {
+      max-width: 72ch;
+      margin: 0;
+      color: rgba(27, 27, 31, 0.68);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 24px;
+      max-width: 1180px;
+      margin: 0 auto;
+    }
+
+    .stage {
+      position: relative;
+      min-height: 680px;
+      padding: 22px 24px;
+      border-radius: 22px;
+      --mw-chat-max-height: 400px;
+    }
+
+    .stage-paper {
+      color: #1b1b1f;
+      background:
+        radial-gradient(circle at 82% 18%, rgba(232, 168, 92, 0.32), rgba(232, 168, 92, 0) 46%),
+        radial-gradient(circle at 12% 88%, rgba(98, 140, 196, 0.22), rgba(98, 140, 196, 0) 50%),
+        linear-gradient(160deg, #f5f2eb, #ebe5d8);
+    }
+
+    .stage-dark {
+      color: #ecebe6;
+      background:
+        radial-gradient(circle at 78% 20%, rgba(214, 96, 58, 0.36), rgba(214, 96, 58, 0) 48%),
+        radial-gradient(circle at 16% 84%, rgba(64, 120, 210, 0.3), rgba(64, 120, 210, 0) 52%),
+        linear-gradient(160deg, #17171c, #0c0c0f);
+    }
+
+    .stage-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .stage-bar h2 {
+      margin: 0 auto 0 0;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+
+    .stage-bar button {
+      padding: 5px 11px;
+      border: 1px solid currentColor;
+      border-radius: 999px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 12.5px;
+      opacity: 0.72;
+      cursor: pointer;
+    }
+
+    .stage-bar button[aria-pressed="true"] {
+      opacity: 1;
+      background: currentColor;
+    }
+
+    .stage-paper .stage-bar button[aria-pressed="true"] { color: #1b1b1f; }
+    .stage-paper .stage-bar button[aria-pressed="true"] span { color: #f5f2eb; }
+    .stage-dark .stage-bar button[aria-pressed="true"] { color: #ecebe6; }
+    .stage-dark .stage-bar button[aria-pressed="true"] span { color: #121215; }
+
+    .todo-list {
+      margin: 0 0 18px;
+      padding: 0;
+      list-style: none;
+    }
+
+    .todo-row {
+      display: flex;
+      gap: 12px;
+      padding: 11px 6px;
+      border-bottom: 1px solid rgba(27, 27, 31, 0.1);
+    }
+
+    .stage-dark .todo-row {
+      border-bottom-color: rgba(255, 255, 255, 0.1);
+    }
+
+    .todo-row .when {
+      margin-left: auto;
+      opacity: 0.6;
+      font-size: 13px;
+    }
+
+    .todo-row.pending-delete {
+      background: rgba(214, 64, 52, 0.12);
+      text-decoration: line-through;
+    }
+
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+
+    .data-table th {
+      padding: 8px 6px;
+      text-align: left;
+      opacity: 0.6;
+      font-weight: 600;
+    }
+
+    .data-table td {
+      padding: 9px 6px;
+      border-top: 1px solid rgba(27, 27, 31, 0.1);
+    }
+
+    .stage-dark .data-table td {
+      border-top-color: rgba(255, 255, 255, 0.1);
+    }
+  </style>
+</head>
+<body>
+  <header class="page">
+    <h1>MuSDK UI components</h1>
+    <p>
+      The jelly Liquid Glass pill and the rigid Liquid Glass chat box, in both shippable finishes
+      (Clear Liquid Glass and Plain White Liquid Glass) over warm paper and darkroom surfaces. Drag the
+      pill to stretch it, tap it to open or close the chat, and try a request with "delete" in it to
+      see the Confirm / Cancel gate.
+    </p>
+  </header>
+
+  <main class="grid" id="grid"></main>
+
+  <template id="stage-template">
+    <section class="stage">
+      <div class="stage-bar">
+        <h2></h2>
+        <button type="button" data-finish="clear"><span>Clear</span></button>
+        <button type="button" data-finish="white"><span>White</span></button>
+      </div>
+      <ul class="todo-list">
+        <li class="todo-row" data-id="1"><span>Book the venue walkthrough</span><span class="when">Today</span></li>
+        <li class="todo-row" data-id="2"><span>Send the March invoices</span><span class="when">Tomorrow</span></li>
+        <li class="todo-row" data-id="3"><span>Renew the domain</span><span class="when">Fri</span></li>
+        <li class="todo-row" data-id="4"><span>Draft the release notes</span><span class="when">Next week</span></li>
+      </ul>
+      <table class="data-table">
+        <thead><tr><th>Account</th><th>Plan</th><th>Seats</th></tr></thead>
+        <tbody>
+          <tr><td>Northwind</td><td>Team</td><td>12</td></tr>
+          <tr><td>Blue Heron</td><td>Starter</td><td>3</td></tr>
+          <tr><td>Fairline</td><td>Team</td><td>8</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </template>
+
+  <script type="module">
+    import { createMuSDKWidget } from "./src/musdkWidget.js";
+
+    const STAGES = [
+      { surface: "paper", tone: "light", finish: "clear", name: "Warm paper" },
+      { surface: "paper", tone: "light", finish: "white", name: "Warm paper" },
+      { surface: "dark", tone: "dark", finish: "clear", name: "Darkroom" },
+      { surface: "dark", tone: "dark", finish: "white", name: "Darkroom" },
+    ];
+
+    const FINISH_NAMES = { clear: "Clear Liquid Glass", white: "Plain White Liquid Glass" };
+    const SAMPLES = ["Add a todo to call the printer", "Delete the domain todo"];
+    const grid = document.getElementById("grid");
+    const template = document.getElementById("stage-template");
+
+    function mountStage(config) {
+      const stage = template.content.firstElementChild.cloneNode(true);
+      stage.classList.add(`stage-${config.surface}`);
+      grid.append(stage);
+      const title = stage.querySelector("h2");
+      const finishButtons = [...stage.querySelectorAll("[data-finish]")];
+      const list = stage.querySelector(".todo-list");
+
+      let messages = [
+        { role: "user", text: "What is on my list today?" },
+        { role: "assistant", text: "One thing today: book the venue walkthrough.", meta: "call list_todos(due=\"today\")  outcome: 1 row" },
+      ];
+      let pendingRow = null;
+
+      const widget = createMuSDKWidget(stage, {
+        finish: config.finish,
+        surfaceTone: config.tone,
+        modelLabel: "laya",
+        messages,
+        samples: SAMPLES,
+        open: true,
+        contained: true,
+        onSend: (text) => respond(text),
+        onConfirm: () => {
+          const label = pendingRow.querySelector("span").textContent;
+          pendingRow.remove();
+          pendingRow = null;
+          widget.setPending(null);
+          say({ role: "assistant", text: `Deleted "${label}".`, meta: "call delete_todo  outcome: confirmed, 1 row removed" });
+          widget.refreshBackdrop();
+        },
+        onCancel: () => {
+          pendingRow.classList.remove("pending-delete");
+          pendingRow = null;
+          widget.setPending(null);
+          say({ role: "assistant", text: "Cancelled. Nothing was deleted.", meta: "call delete_todo  outcome: cancelled" });
+          widget.refreshBackdrop();
+        },
+      });
+
+      function say(message) {
+        messages = [...messages, message];
+        widget.setMessages(messages);
+      }
+
+      function respond(text) {
+        say({ role: "user", text });
+        widget.setBusy(true);
+        setTimeout(() => {
+          widget.setBusy(false);
+          const target = /delete|remove/i.test(text) && !pendingRow ? list.querySelector(".todo-row:last-of-type") : null;
+          if (target) {
+            pendingRow = target;
+            target.classList.add("pending-delete");
+            const label = target.querySelector("span").textContent;
+            say({ role: "assistant", text: `This deletes "${label}". Confirm to go ahead.`, meta: "call delete_todo  outcome: waiting for confirm" });
+            widget.setPending({ canConfirm: true, summary: `Delete "${label}"?` });
+            widget.refreshBackdrop();
+            return;
+          }
+          say({ role: "assistant", text: "Done. Added it to your list.", meta: "call add_todo  outcome: ok" });
+        }, 650);
+      }
+
+      function showFinish(finish) {
+        title.textContent = `${config.name}: ${FINISH_NAMES[finish]}`;
+        for (const button of finishButtons) button.setAttribute("aria-pressed", String(button.dataset.finish === finish));
+      }
+
+      for (const button of finishButtons) {
+        button.addEventListener("click", () => {
+          widget.setFinish(button.dataset.finish);
+          showFinish(button.dataset.finish);
+        });
+      }
+      showFinish(config.finish);
+      return widget;
+    }
+
+    const widgets = STAGES.map(mountStage);
+    // Layout settles after fonts load: mirror the final positions into the glass backdrop.
+    document.fonts?.ready.then(() => widgets.forEach((widget) => widget.refreshBackdrop()));
+  </script>
+</body>
+</html>

@@ -2,7 +2,14 @@ from datetime import date
 
 import pytest
 
-from musdk.runtime.dates import ambiguity_groups, date_candidates
+from musdk.runtime.dates import (
+    ambiguity_groups,
+    date_candidates,
+    date_spans,
+    mask_date_spans,
+    normalize_date_typos,
+    snap_date_word,
+)
 
 MONDAY = date(2026, 12, 21)
 
@@ -125,3 +132,48 @@ def test_next_friday_keeps_both_readings_after_a_plain_friday():
     options = date_candidates("friday or next friday", MONDAY)
     assert [d for _, d in options] == [date(2026, 12, 25), date(2027, 1, 1)]
     assert ambiguity_groups(options) == [[0, 1]]
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("tomorow", [date(2026, 12, 22)]),
+    ("tommorrow", [date(2026, 12, 22)]),
+    ("on firday", [date(2026, 12, 25)]),
+    ("on modnay", [date(2026, 12, 28)]),
+    ("on tusday", [date(2026, 12, 22)]),
+    ("on wendsday", [date(2026, 12, 23)]),
+    ("on wednesdy", [date(2026, 12, 23)]),
+    ("on saturady", [date(2026, 12, 26)]),
+    ("on satruday", [date(2026, 12, 26)]),
+    ("thrusday", [date(2026, 12, 24)]),
+    ("14 feburary", [date(2027, 2, 14)]),
+    ("25 decmeber", [date(2026, 12, 25)]),
+])
+def test_misspelled_date_words_are_read(text, expected):
+    assert dates(text) == expected
+
+
+@pytest.mark.parametrize("word", ["date", "day", "may", "today", "saturday", "match", "sundae", "order"])
+def test_real_words_are_never_snapped(word):
+    assert snap_date_word(word) == word
+
+
+def test_typos_inside_quotes_stay_as_written():
+    assert normalize_date_typos("add 'saturady night' on wendsday") == "add 'saturady night' on wednesday"
+    assert normalize_date_typos('add "Bob\'s saturady party" on wendsday') == 'add "Bob\'s saturady party" on wednesday'
+    assert normalize_date_typos("add 'Don't meet saturady' on wendsday") == "add 'Don't meet saturady' on wednesday"
+
+
+def test_date_spans_index_the_original_text_and_masking_keeps_its_length():
+    text = "add walk the dog due saturady and date with janet in 3 days"
+    spans = date_spans(text, MONDAY)
+    assert [(text[start:end], day) for start, end, _, day in spans] == [
+        ("saturady", date(2026, 12, 26)), ("in 3 days", date(2026, 12, 24))]
+    masked = mask_date_spans(text, MONDAY)
+    assert len(masked) == len(text)
+    assert masked.split() == ["add", "walk", "the", "dog", ";", "and", "date", "with", "janet", ";"]
+
+
+def test_names_and_plurals_do_not_snap_to_dates():
+    assert dates("call marco 2 times") == []
+    assert dates("meet marcy 4 times") == []
+    assert dates("buy 2 fridays") == []

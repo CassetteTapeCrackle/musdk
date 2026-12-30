@@ -14,22 +14,8 @@ from functools import cache
 
 from musdk.backends.lexical import STOP_WORDS, words
 from musdk.contract.schema import LanguageHints
-from musdk.runtime.dates import MONTHS, WEEKDAYS
+from musdk.runtime.dates import MONTHS, QUOTED_SPAN, WEEKDAYS, mask_date_spans, snap_date_word
 
-
-def _quote_pattern(opener: str, closer: str) -> str:
-    """One quote form: escapes are kept inside the span, and an apostrophe between two word characters
-    is part of it, so "Bob's party" and 'Don't panic' are read whole."""
-    inner = rf"\\.|[^{re.escape(closer)}\\]"
-    if opener in "'‘":
-        inner += rf"|(?<=\w){re.escape(closer)}(?=\w)"
-    return rf"{re.escape(opener)}((?:{inner}){{1,200}}){re.escape(closer)}"
-
-
-# A quote does not open right after a word character, nor close right before one, so "I'm" is not a quote.
-_QUOTED = re.compile(r"(?<!\w)(?:" + "|".join(
-    _quote_pattern(opener, closer) for opener, closer in
-    [('"', '"'), ("'", "'"), ("`", "`"), ("“", "”"), ("‘", "’")]) + r")(?!\w)")
 _ESCAPED_QUOTE = re.compile(r"\\([\"'`“”‘’])")
 # A number (with decimals, a currency sign and a unit such as "3pm") or a word of any script.
 _WORD = re.compile(r"[$€£]?\d+(?:[.,]\d+)*(?:[^\W\d_][\w'’+-]*)?|[^\W\d_][\w'’+-]*")
@@ -51,14 +37,37 @@ _TIME_WORDS = {
 }
 
 
+# Words a title may hold inside ("date with janet", "walk to the park") in a loose title span.
+_INTERIOR_WORDS = frozenset({"with", "of", "about", "for", "to", "at", "in", "on"})
+# Generic nouns and times after a preposition that still end a title ("to my list", "at noon").
+# An app adds its own item nouns through LanguageHints.item_nouns.
+_DESTINATION_NOUNS = ("list", "lists", "item", "items", "noon", "midnight", "morning", "afternoon",
+                      "evening", "night", "tonight", "today", "tomorrow", "weekend")
+# Words that lead into a date cut out of the text. "due" counts only when the app lists it as a title
+# boundary word, so bare hints keep "pay rent due".
+_DATE_LEADS = ("on", "by", "for", "until", "till", "before")
+
+
 @cache
-def _title_boundary(extra_words: tuple[str, ...]) -> re.Pattern[str]:
-    words = sorted({"and", "or", "then", "with", "from", "in", "on", "of", "into", "to", "for", "by", "as",
-                    "at", "about", "called", "named", "before", "after", "until", "till", "around",
-                    *extra_words, *WEEKDAYS, *MONTHS, *(month[:3] for month in MONTHS), "today",
-                    "tonight", "tomorrow", "yesterday", "next", "this", "coming"}, key=len, reverse=True)
-    return re.compile(r"[,;:()!?]|\.(?=\s|$)|\b(?:" + "|".join(map(re.escape, words)) + r")\b",
-                      re.IGNORECASE)
+def _title_boundary(extra_words: tuple[str, ...], item_nouns: tuple[str, ...] = (),
+                    loose: bool = False) -> re.Pattern[str]:
+    """Where a title span ends. A strict span ends at every function word; a loose one keeps the
+    _INTERIOR_WORDS unless one leads into a list name, an item noun or a time."""
+    words = {"and", "or", "then", "with", "from", "in", "on", "of", "into", "to", "for", "by", "as",
+             "at", "about", "called", "named", "before", "after", "until", "till", "around",
+             *extra_words, *WEEKDAYS, *MONTHS, *(month[:3] for month in MONTHS), "today",
+             "tonight", "tomorrow", "yesterday", "next", "this", "coming"}
+    if loose:
+        words -= _INTERIOR_WORDS
+    alternation = "|".join(map(re.escape, sorted(words, key=len, reverse=True)))
+    destination = ""
+    if loose:
+        targets = [*(re.escape(word) for word in _DESTINATION_NOUNS),
+                   *(f"{re.escape(noun)}s?" for noun in item_nouns),
+                   r"\d"]
+        destination = (r"|\b(?:for|to|at|in|on)\b(?=\s+(?:(?:my|the|your|our|this|that|a)\s+)?"
+                       r"(?:" + "|".join(targets) + r"))")
+    return re.compile(r"[,;:()!?]|\.(?=\s|$)|\b(?:" + alternation + r")\b" + destination, re.IGNORECASE)
 
 
 @cache
@@ -91,7 +100,7 @@ def _dedup(values: Iterable[str], strip: bool = True) -> list[str]:
 
 def quoted(text: str) -> list[str]:
     """Quoted spans, exactly as written."""
-    spans = (next(group for group in m.groups() if group is not None) for m in _QUOTED.finditer(text))
+    spans = (next(group for group in m.groups() if group is not None) for m in QUOTED_SPAN.finditer(text))
     return _dedup((_ESCAPED_QUOTE.sub(r"\1", span) for span in spans), strip=False)
 
 
@@ -102,20 +111,22 @@ def phrases(text: str, max_words: int = 4, limit: int = 63,
     Content phrases are cut at punctuation and function words; command and stop words never belong
     to them. Title phrases keep stop and action words when they follow "to", "for", "about",
     "called", "named" or an add or rename clause, or when they match a title already in state.
-    Quoted spans are candidates of their own, so they are cut out first. item_nouns and
-    hints are the app's LanguageHints: its item nouns, command words, title boundary words and the
-    blockers that rule a known title out. Without hints no app-specific word is known.
+    Quoted spans are candidates of their own, so they are cut out first. Dates ("on saturday",
+    "due wendsday", "in 3 days") are cut out next, so a date word is never offered as a title.
+    item_nouns and hints are the app's LanguageHints: its item nouns, command words, title boundary
+    words and the blockers that rule a known title out. Without hints no app-specific word is known.
     """
-    masked = _QUOTED.sub(" , ", text)
+    masked_titles = QUOTED_SPAN.sub(lambda match: ";" + " " * (len(match.group(0)) - 1), text)
+    dated = mask_date_spans(masked_titles, lead_words=(*_DATE_LEADS, *hints.title_boundary_words))
     drop = STOP_WORDS | COMMAND_WORDS | {word.lower() for word in hints.command_words}
     out = []
-    for chunk in _BREAKS.split(masked):
+    for chunk in _BREAKS.split(dated):
         for run in _runs(chunk, drop):
             for n in range(1, max_words + 1):
                 out += [" ".join(run[i: i + n]) for i in range(len(run) - n + 1)]
-    masked_titles = _QUOTED.sub(lambda match: ";" + " " * (len(match.group(0)) - 1), text)
-    titles = _dedup(_title_phrases(text, masked_titles, known_titles, max_words, _item_filler(hints.item_nouns),
-                                   drop, hints))
+    out = [phrase for phrase in out if not _only_time_words(phrase)]
+    titles = _dedup(_title_phrases(text, masked_titles, dated, known_titles, max_words,
+                                   _item_filler(hints.item_nouns), drop, hints))
     return _fit(_dedup(out + titles), set(titles), limit)
 
 
@@ -147,6 +158,10 @@ def _fit(found: list[str], titles: set[str], limit: int) -> list[str]:
     return kept[::-1][:limit]
 
 
+def _only_time_words(phrase: str) -> bool:
+    return all(snap_date_word(word) in _TIME_WORDS for word in phrase.split())
+
+
 def _item_filler(item_nouns: Iterable[str]) -> re.Pattern[str] | None:
     nouns = "|".join(re.escape(noun) for noun in item_nouns)
     if not nouns:
@@ -154,8 +169,10 @@ def _item_filler(item_nouns: Iterable[str]) -> re.Pattern[str] | None:
     return re.compile(rf"^\s*(?:(?:a|an|the)\s+)?(?:new\s+)?(?:{nouns})\b\s*", re.IGNORECASE)
 
 
-def _title_phrases(text: str, masked: str, known_titles: Iterable[str], max_words: int,
+def _title_phrases(text: str, masked: str, dated: str, known_titles: Iterable[str], max_words: int,
                    filler: re.Pattern[str] | None, drop: set[str], hints: LanguageHints) -> list[str]:
+    """Title candidates. masked is text with quotes blanked, dated is masked with dates blanked too;
+    all three have the same length, so a span found in one is sliced from text."""
     found: list[tuple[int, str]] = []
     excluded = _old_title_source_spans(masked)
     for title in known_titles:
@@ -166,13 +183,15 @@ def _title_phrases(text: str, masked: str, known_titles: Iterable[str], max_word
         for match in re.finditer(pattern, masked, re.IGNORECASE):
             if _known_title_candidate(masked, match.start(), match.end(), excluded, hints):
                 found.append((match.start(), normalized))
-    for match in _TITLE_INTRO.finditer(masked):
-        span = text[match.end(): _title_span_end(masked, match.end(), hints.title_boundary_words)]
-        if filler is not None and match.group(0).lower() in {"add", "create", "make"}:
-            span = filler.sub("", span, count=1)
-        title = _title_from_span(span, max_words, drop)
-        if title is not None:
-            found.append((match.start(), title))
+    for match in _TITLE_INTRO.finditer(dated):
+        for loose in (False, True):
+            span = text[match.end(): _title_span_end(
+                dated, match.end(), hints.title_boundary_words, hints.item_nouns, loose)]
+            if filler is not None and match.group(0).lower() in {"add", "create", "make"}:
+                span = filler.sub("", span, count=1)
+            title = _title_from_span(span, max_words, drop)
+            if title is not None:
+                found.append((match.start(), title))
     found.sort(key=lambda item: item[0])
     seen: set[str] = set()
     out = []
@@ -208,8 +227,9 @@ def _inside(start: int, end: int, excluded: list[tuple[int, int]]) -> bool:
     return any(start < span_end and end > span_start for span_start, span_end in excluded)
 
 
-def _title_span_end(masked: str, start: int, boundary_words: tuple[str, ...]) -> int:
-    boundary = _title_boundary(boundary_words).search(masked, start)
+def _title_span_end(masked: str, start: int, boundary_words: tuple[str, ...],
+                    item_nouns: tuple[str, ...] = (), loose: bool = False) -> int:
+    boundary = _title_boundary(boundary_words, item_nouns, loose).search(masked, start)
     return boundary.start() if boundary is not None else len(masked)
 
 
@@ -240,7 +260,7 @@ def spans(text: str, value: str) -> list[tuple[int, int]]:
 
 def mask_quoted(text: str, fill: str = "x") -> str:
     """The text with every quoted span replaced by fill characters of the same length."""
-    return _QUOTED.sub(lambda match: fill * len(match.group(0)), text)
+    return QUOTED_SPAN.sub(lambda match: fill * len(match.group(0)), text)
 
 
 def has_phrase(request: str, value: str, hints: LanguageHints = _NO_HINTS) -> bool:

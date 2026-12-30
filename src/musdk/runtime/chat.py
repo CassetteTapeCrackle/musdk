@@ -1,14 +1,18 @@
 """The conversation around the agent: show what it did, ask for what is missing, confirm before acting.
 
 Agent.run takes one request and keeps no memory, so the call it leaves pending is finished here.
+A split request the agent is not sure about comes back as a whole plan: the user confirms all its
+calls at once. A plan paused for a missing value keeps the calls before it and the clauses after it.
 No UI in this module: web.py draws it.
 """
 
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, field, replace
 from datetime import date
+from difflib import SequenceMatcher
 
 from musdk.contract.registry import resolve_app
 from musdk.contract.schema import App, AppError, Arg
@@ -27,6 +31,8 @@ class Session:
     resume: bool = False  # whether the request may have steps after the pending call
     completed: tuple[Call, ...] = ()  # calls already applied for that request
     last_applied: tuple[Call, ...] = field(default=(), compare=False)  # calls applied by the last send or confirm
+    planned_calls: tuple[Call, ...] = ()  # calls confirmed together with pending, none applied yet
+    remaining_clauses: tuple[str, ...] = ()  # clauses of the request to run after the plan
     agent: object | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -36,6 +42,9 @@ class Session:
 
 _CANCEL_WORDS = frozenset({"cancel", "never mind", "nevermind", "forget it", "stop", "abort", "quit"})
 _CONFIRM_WORDS = frozenset({"yes", "y", "ok", "okay", "confirm"})
+_FUZZY_ITEM_AT = 0.72  # how close a typed item name must be to an item to read it as that item
+_FUZZY_ITEM_MARGIN = 0.12  # and by how much it must beat the next closest item
+_LABEL_NOTES = re.compile(r"(?:\s+\([^()]*\))+$")  # trailing notes of an item label: " (id 2) (done)"
 
 
 def _normal_word(message: str) -> str:
@@ -52,14 +61,18 @@ def send(agent: Agent, session: Session, message: str, today: date) -> tuple[Ses
         return confirm(agent, session)
     prefix = ""
     if session.missing:
+        target_state = _state_after_planned(agent.app, session)
         value, status = _read_value(agent.app, _find_arg(agent.app, session.pending.tool, session.missing[0]),
-                                    message, session.state, today)
+                                    message, target_state, today)
         if value is not None:
             pending = replace(session.pending, args={**session.pending.args, session.missing[0]: value})
-            after = replace(session, pending=pending, missing=session.missing[1:], last_applied=())
+            missing = session.missing[1:]
+            after = replace(session, pending=pending, missing=missing, last_applied=())
             refusal = _refusal(agent.app, after, session.missing[0])
             if refusal:
                 return replace(session, last_applied=()), f"I could not use that: {refusal}. {_next_question(agent.app, session)}"
+            if not missing and session.planned_calls:
+                after = replace(after, planned_calls=(*session.planned_calls, pending))
             return after, _next_question(agent.app, after)
         if status == "ambiguous":
             return replace(session, last_applied=()), f"I could not read that. {_next_question(agent.app, session)}"
@@ -75,10 +88,8 @@ def send(agent: Agent, session: Session, message: str, today: date) -> tuple[Ses
     lines += [f"Done: {_describe(agent.app, session.state, call)}" for call in result.calls]
     after = Session(result.state, last_applied=tuple(result.calls))
     if result.outcome == "ask" and result.pending:
-        after = replace(after, pending=result.pending, missing=_to_ask(result.pending, result.ask_for),
-                        request=message, today=today,
-                        resume=_has_remaining_work(agent.app, message, result),
-                        completed=tuple(result.calls), agent=agent)
+        after = _ask_session(result, result.state, message, today, tuple(result.calls), agent,
+                             _has_remaining_work(agent.app, message, result))
         lines.append(_next_question(agent.app, after))
     elif result.outcome == "done":
         lines = lines or ["Nothing to do."]
@@ -95,19 +106,51 @@ def confirm(app: App | Agent, session: Session, agent: Agent | None = None) -> t
     if not session.can_confirm:
         return replace(session, last_applied=()), "There is nothing to confirm."
     app, agent = _resolve_app_and_agent(app, session, agent)
-    if session.resume and agent is None:
+    if (session.resume or session.remaining_clauses) and agent is None:
         raise ValueError("this session has more steps after the pending call: pass the agent to confirm "
                          "so the request can resume (a reloaded session does not keep it)")
-    try:
-        state = app.run(session.state, session.pending.tool, session.pending.args)
-    except AppError as error:
-        return Session(session.state), f"The app refused: {error}."
-    lines = [f"Done: {_describe(app, session.state, session.pending, state)}"]
-    completed = (*session.completed, session.pending)
+    plan = _plan(session)
+    state = session.state
+    lines = []
+    for call in plan:
+        try:
+            next_state = app.run(state, call.tool, call.args)
+        except AppError as error:
+            return Session(session.state), f"The app refused: {error}."
+        lines.append(f"Done: {_describe(app, state, call, next_state)}")
+        state = next_state
+    completed = (*session.completed, *plan)
+    if session.remaining_clauses and session.today:
+        # shortcut: the remaining clauses run without the pronoun context of the ones before them;
+        # pass that context along if "add x and rename it" style follow ups need it.
+        rest = "; ".join(session.remaining_clauses)
+        resumed = agent.run(rest, state, session.today)
+        return _resume(app, replace(session, request=rest), agent, state, completed, resumed, lines, tuple(plan))
     if not (session.resume and session.request and session.today):
-        return Session(state, last_applied=(session.pending,)), "\n\n".join(lines)
+        return Session(state, last_applied=tuple(plan)), "\n\n".join(lines)
     resumed = agent.run(session.request, state, session.today)
-    return _resume(app, session, agent, state, completed, resumed, lines)
+    return _resume(app, session, agent, state, completed, resumed, lines, tuple(plan))
+
+
+def _plan(session: Session) -> list[Call]:
+    """The calls a confirmation applies, in order: the planned calls, then pending if it is not one."""
+    if session.pending is None:
+        return []
+    plan = list(session.planned_calls)
+    if session.pending not in plan:
+        plan.append(session.pending)
+    return plan
+
+
+def _ask_session(result: Result, state: object, request: str, today: date, completed: tuple[Call, ...],
+                 agent: Agent, resume: bool) -> Session:
+    """The session that waits on an ask result. A result that carries a plan never resumes the raw
+    request: its planned calls and remaining clauses already say what is left."""
+    planned = tuple(result.planned_calls)
+    remaining = tuple(result.remaining_clauses)
+    return Session(state, pending=result.pending, missing=_to_ask(result.pending, result.ask_for),
+                   request=request, today=today, resume=resume and not (planned or remaining),
+                   completed=completed, planned_calls=planned, remaining_clauses=remaining, agent=agent)
 
 
 def _resolve_app_and_agent(app: App | Agent, session: Session, agent: Agent | None) -> tuple[App, Agent | None]:
@@ -124,9 +167,10 @@ def _has_remaining_work(app: App, request: str, result: Result) -> bool:
 
 
 def _resume(app: App, session: Session, agent: Agent, state: object, completed: tuple[Call, ...],
-            resumed: Result, lines: list[str]) -> tuple[Session, str]:
+            resumed: Result, lines: list[str], confirmed: tuple[Call, ...] | None = None) -> tuple[Session, str]:
     """Report what the resumed agent run did. agent.run already applied resumed.calls to state, so
     resumed.state is used as is and no call runs twice."""
+    confirmed = confirmed if confirmed is not None else ((session.pending,) if session.pending is not None else ())
     seen = {_call_key(call) for call in completed}
     kept: list[Call] = []
     repeated = False
@@ -151,15 +195,16 @@ def _resume(app: App, session: Session, agent: Agent, state: object, completed: 
             lines.append(f"Done: {_describe(app, current, call, next_state)}")
             kept.append(call)
             current = next_state
-        return Session(current, last_applied=(session.pending, *kept)), "\n\n".join(lines)
+        return Session(current, last_applied=(*confirmed, *kept)), "\n\n".join(lines)
     current = resumed.state
     lines += [f"Done: {_describe(app, state, call, current)}" for call in kept]
-    applied = (session.pending, *kept)
+    applied = (*confirmed, *kept)
     if resumed.outcome == "ask" and resumed.pending is not None:
-        after = Session(current, pending=resumed.pending, missing=_to_ask(resumed.pending, resumed.ask_for),
-                        request=session.request, today=session.today,
-                        resume=bool(completed or kept) or len(split_request(session.request, app)) > 1,
-                        completed=(*completed, *kept), agent=agent, last_applied=applied)
+        after = replace(
+            _ask_session(resumed, current, session.request, session.today, (*completed, *kept), agent,
+                         bool(completed or kept) or len(split_request(session.request, app)) > 1),
+            last_applied=applied,
+        )
         lines.append(_next_question(app, after))
         return after, "\n\n".join(lines)
     if resumed.outcome != "done":
@@ -207,7 +252,10 @@ def _read_value(app: App, arg: Arg, message: str, state: object, today: date) ->
     if arg.kind == "date":
         options = date_candidates(text, today)
     else:
-        options = _match_items(app.item_options[arg.kind](state), text)
+        items = app.item_options[arg.kind](state)
+        options = _match_items(items, text)
+        if not options:
+            return _closest_item(items, text)
     if len(options) == 1:
         return options[0][1], "ok"
     if len(options) > 1:
@@ -255,6 +303,11 @@ def _refusal(app: App, session: Session, arg_name: str) -> str:
         trial = copy.deepcopy(session.state)
     except (TypeError, copy.Error):
         return ""
+    for call in session.planned_calls:
+        try:
+            trial = app.run(trial, call.tool, call.args)
+        except AppError:
+            return ""
     try:
         app.run(trial, session.pending.tool, session.pending.args)
     except AppError as error:
@@ -264,16 +317,61 @@ def _refusal(app: App, session: Session, arg_name: str) -> str:
     return ""
 
 
+def _closest_item(items: list[tuple[str, object]], text: str) -> tuple[object | None, str]:
+    """The item a misspelled name means ("buy mlik"), only when it is close and clearly the closest."""
+    typed = text.casefold()
+    scored = sorted(((max(SequenceMatcher(None, typed, name).ratio()
+                          for name in {label.casefold(), _LABEL_NOTES.sub("", label).casefold()}), value)
+                     for label, value in items), key=lambda item: -item[0])
+    if not scored or scored[0][0] < _FUZZY_ITEM_AT:
+        return None, "unread"
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < _FUZZY_ITEM_MARGIN:
+        return None, "ambiguous"
+    return scored[0][1], "ok"
+
+
 def _next_question(app: App, session: Session) -> str:
     if not session.missing:
+        plan = _plan(session)
+        if len(plan) > 1:
+            return _plan_question(app, session.state, plan)
         return f"Should I {_describe(app, session.state, session.pending)}? Confirm or cancel."
     arg = _find_arg(app, session.pending.tool, session.missing[0])
     if arg.kind == "text":
         return f"What should the {arg.name} be?"
     if arg.kind == "date":
         return "Which date? For example: friday, in 3 days, 2027-01-15."
-    labels = ", ".join(label for label, _ in app.item_options[arg.kind](session.state))
+    labels = ", ".join(label for label, _ in app.item_options[arg.kind](_state_after_planned(app, session)))
     return f"Which {arg.kind}? Type one as listed: {labels or 'there is none yet'}."
+
+
+def _state_after_planned(app: App, session: Session) -> object:
+    """The state after applying session.planned_calls (before pending), for reading missing item answers."""
+    state = session.state
+    for call in session.planned_calls:
+        try:
+            state = app.run(state, call.tool, call.args)
+        except AppError:
+            break
+    return state
+
+
+def plan_calls(session: Session) -> list[Call]:
+    """Every call confirmation will apply, in order."""
+    return _plan(session)
+
+
+def _plan_question(app: App, state: object, plan: list[Call]) -> str:
+    """The whole plan as a numbered list, each call described on the state the calls before it leave."""
+    lines = [f"Should I run these {len(plan)} actions?"]
+    for number, call in enumerate(plan, 1):
+        lines.append(f"{number}. {_describe(app, state, call)}")
+        try:
+            state = app.run(state, call.tool, call.args)
+        except AppError:
+            pass  # described anyway; confirm reports the refusal and changes nothing
+    lines.append("Confirm or cancel.")
+    return "\n".join(lines)
 
 
 def _find_arg(app: App, tool_name: str, arg_name: str) -> Arg:

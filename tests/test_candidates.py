@@ -154,3 +154,28 @@ def test_phrases_fit_the_63_options_a_question_takes_and_keep_title_phrases():
     assert len(found) == 63
     assert "call the bank" in found
     assert len(phrases(" ".join(f"w{i}" for i in range(100)))) == 63
+
+@pytest.mark.parametrize("request_text", [
+    "add task walk the dog on saturday and add task date with janet on wednesday",
+    "add task walk the dog on saturady and add task date with janet on wendsday",
+])
+def test_dates_are_cut_out_before_titles_and_interior_prepositions_stay(request_text):
+    found = phrases(request_text, hints=HINTS)
+    assert "walk the dog" in found and "date with janet" in found
+    assert not any(word in phrase.split() for phrase in found
+                   for word in ("saturday", "wednesday", "saturady", "wendsday", "on"))
+
+
+def test_interior_prepositions_still_end_a_title_before_a_list_or_a_time():
+    assert "call the bank" in phrases("add call the bank for tomorrow", hints=HINTS)
+    found = phrases("please add buy oat milk to my list", hints=HINTS)
+    assert "buy oat milk" in found and not any("list" in phrase for phrase in found)
+    assert "pick up kids" in phrases("add pick up kids at noon", hints=HINTS)
+    assert all("in 3" not in phrase and "days" not in phrase
+               for phrase in phrases("add call mom in 3 days", hints=HINTS))
+
+
+def test_destination_item_nouns_come_from_hints():
+    with_hints = phrases("add buy oat milk to my tasks", hints=HINTS)
+    assert "buy oat milk" in with_hints and not any("tasks" in phrase for phrase in with_hints)
+    assert "report on tasks" in phrases("add report on tasks", hints=LanguageHints())
