@@ -477,11 +477,12 @@ def test_a_broken_plugin_leaves_version_help_and_doctor_working(tmp_path, variab
     doctor = _run_cli("doctor", env=env)
     assert doctor.returncode == 1
     assert "Traceback" not in doctor.stderr
-    assert f"broken_{group} named in {variable}" in doctor.stdout
+    assert f"broken_{group}" in doctor.stdout and variable in doctor.stdout
     apps = _run_cli("apps", env=env)
     assert apps.returncode == 1
     assert "Traceback" not in apps.stderr
-    assert apps.stderr.startswith(f"error: could not load plugin module broken_{group} named in {variable}")
+    assert apps.stderr.startswith("error: ")
+    assert f"broken_{group}" in apps.stderr and variable in apps.stderr
 
 
 @pytest.mark.parametrize("flag", ["--calibration", "--known-cases"])

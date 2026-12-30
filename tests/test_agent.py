@@ -6,6 +6,7 @@ import subprocess
 import sys
 from datetime import date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -247,10 +248,15 @@ def _app_with(**changes):
 
 def test_agent_rejects_an_app_with_more_tools_than_a_question_can_offer():
     tool = APP.tools[0]
-    too_many = _app_with(tools=tuple(dataclasses.replace(tool, name=f"tool_{i}") for i in range(64)))
+    tools_64 = tuple(dataclasses.replace(tool, name=f"tool_{i}") for i in range(64))
+    with pytest.raises(ValueError, match="more than 63"):
+        _app_with(tools=tools_64)
+    too_many = SimpleNamespace(name=APP.name, description=APP.description, tools=tools_64,
+                               run=APP.run, snapshot=APP.snapshot, item_options=APP.item_options,
+                               hints=APP.hints)
     with pytest.raises(ValueError, match="at most 63"):
         Agent(too_many, ScriptedModel({}))
-    Agent(_app_with(tools=too_many.tools[:63]), ScriptedModel({}))
+    Agent(_app_with(tools=tools_64[:63]), ScriptedModel({}))
 
 
 def test_snapshot_with_dates_and_decimals_reaches_the_backend_as_plain_data():

@@ -294,7 +294,8 @@ def test_save_finds_a_registered_app_by_name_without_a_spec(tmp_path):
 
 def test_save_refuses_an_int_item_id_the_app_declares_as_str(tmp_path):
     tools = (Tool("pick", "Pick one.", "edit", (Arg("note", "note"),)),)
-    app = App("notes", "Notes.", tools, lambda state, tool, args: state, lambda state: {}, {})
+    app = App("notes", "Notes.", tools, lambda state, tool, args: state, lambda state: {},
+              {"note": lambda state: []})
     spec = AppSpec("notes", app, None, {tool.name: tool for tool in tools}, lambda snapshot: object())
     path = tmp_path / "notes.json"
 
@@ -313,8 +314,11 @@ def test_save_refuses_a_completed_call_of_the_wrong_type(tmp_path):
 
 
 def test_save_refuses_an_unknown_value_type_and_load_reports_it(tmp_path):
-    tools = (Tool("pick", "Pick one.", "edit", (Arg("note", "note", value_type="float"),)),)
-    app = App("notes", "Notes.", tools, lambda state, tool, args: state, lambda state: {}, {})
+    bad_arg = Arg("note", "note")
+    object.__setattr__(bad_arg, "value_type", "float")
+    tools = (Tool("pick", "Pick one.", "edit", (bad_arg,)),)
+    app = App("notes", "Notes.", tools, lambda state, tool, args: state, lambda state: {},
+              {"note": lambda state: []})
     spec = AppSpec("notes", app, None, {tool.name: tool for tool in tools}, lambda snapshot: object())
     path = tmp_path / "notes.json"
 
