@@ -378,3 +378,9 @@ def test_format_startup_summary_reports_active_setup_and_lexical_tip(tmp_path):
     fallback = web.format_startup_summary(web.choose_web_options(["--no-reasoning"], tmp_path))
     assert "lexical" in fallback and "calibration: none" in fallback and "reasoning: off" in fallback
     assert "musdk models fetch" in fallback
+
+
+@pytest.mark.parametrize("flag", ["--known-cases", "--calibration", "--session-file"])
+def test_choose_web_options_refuses_heldout_paths_before_probing(tmp_path, flag):
+    with pytest.raises(ValueError, match="heldout"):
+        web.choose_web_options(["--lexical", flag, str(tmp_path / "heldout" / "file.json")], tmp_path)

@@ -342,7 +342,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             if known is not None:
                 model, backend = manifest.model_dir(known.name), backend or known.backend
         if model is not None:
-            if not model.is_dir():
+            if problems:
+                pass
+            elif not model.is_dir():
                 problems.append(f"model directory {model} does not exist")
             else:
                 if backend is None and args.verify:

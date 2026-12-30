@@ -26,6 +26,7 @@ from musdk.backends.registry import build_backend
 from musdk.contract import registry
 from musdk.contract.registry import AppSpec, get_app
 from musdk.eval.calibration import CalibratedBackend, Calibration, load_calibration_file
+from musdk.eval.folds import ensure_not_heldout
 from musdk.models import manifest
 from musdk.resources import RESOURCE_DIRS, models_cache_dir, resolve_calibration, resolve_known_cases
 from musdk.runtime import chat
@@ -102,8 +103,15 @@ def choose_web_options(argv: list[str], model_dir: Path = MODEL_DIR, *,
     app = args.app_pos or args.app or "todo"
     if args.port is not None and not 0 < args.port < 65536:
         parser.error(f"--port must be between 1 and 65535, got {args.port}")
-    calibration = resolve_calibration(args.calibration) if args.calibration is not None else None
-    known_cases = resolve_known_cases(args.known_cases) if args.known_cases is not None else None
+    calibration = (
+        ensure_not_heldout(resolve_calibration(ensure_not_heldout(args.calibration)))
+        if args.calibration is not None else None
+    )
+    known_cases = (
+        ensure_not_heldout(resolve_known_cases(ensure_not_heldout(args.known_cases)))
+        if args.known_cases is not None else None
+    )
+    session_file = ensure_not_heldout(args.session_file) if args.session_file is not None else None
     if known_cases is not None:
         if not (args.reasoning or args.search):
             parser.error("--known-cases only works with --reasoning or --search")
@@ -151,7 +159,7 @@ def choose_web_options(argv: list[str], model_dir: Path = MODEL_DIR, *,
             name, model_path = "lexical", None
     return WebOptions(name, model_path, calibration, args.reasoning, known_cases,
                       args.search, args.fuzzy_known_cases, app,
-                      args.search_depth, args.search_width, args.session_file,
+                      args.search_depth, args.search_width, session_file,
                       args.host, args.port, warnings, alias)
 
 

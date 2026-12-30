@@ -52,10 +52,10 @@ _DEFAULT_DATASETS = {
 def _resolve_in_dir(raw: str | Path, base: Path, suffix: str = ".json") -> Path:
     """An existing file wins. Otherwise try base/raw, then base/raw+suffix, else return raw as is."""
     path = Path(raw)
-    if path.is_file():
+    if path.is_file() or path.is_absolute():
         return path
     candidates = [base / path]
-    if path.suffix == "":
+    if suffix and path.suffix == "":
         candidates.append(base / f"{raw}{suffix}")
     return next((c for c in candidates if c.is_file()), path)
 

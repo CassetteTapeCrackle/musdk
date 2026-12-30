@@ -114,6 +114,14 @@ def test_ui_main_resolves_a_bundled_known_cases_name(monkeypatch):
     assert calls[0]["known_cases_file"] == ui_app.bundled_known_cases("todo")
 
 
+@pytest.mark.parametrize("flag", ["--session-file", "--known-cases-file"])
+def test_ui_main_refuses_heldout_paths(monkeypatch, tmp_path, capsys, flag):
+    monkeypatch.setattr(ui_app, "launch_desktop", lambda **kwargs: pytest.fail("must not launch"))
+    with pytest.raises(SystemExit):
+        ui_app.main(["todo", flag, str(tmp_path / "heldout" / "file.json")])
+    assert "heldout" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("app_name", ["todo", "table"])
 def test_bootstrap_holds_the_app_view_models_and_samples(app_name):
     boot = _controller(app_name).get_bootstrap()

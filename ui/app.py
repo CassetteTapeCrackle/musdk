@@ -615,8 +615,9 @@ def main(argv: list[str] | None = None) -> int:
         known_cases_file = None
         if args.known_cases_file is not None:
             known_cases_file = ensure_not_heldout(resolve_known_cases(ensure_not_heldout(args.known_cases_file)))
+        session_file = ensure_not_heldout(args.session_file) if args.session_file is not None else None
         launch_desktop(app_name=app_name, model_key=normalize_model_key(args.model, app_name), glass=args.glass,
-                       reasoning=args.reasoning, session_file=args.session_file, browser=args.browser,
+                       reasoning=args.reasoning, session_file=session_file, browser=args.browser,
                        port=args.port, known_cases=args.known_cases, known_cases_file=known_cases_file)
     except ValueError as error:
         parser.error(str(error))

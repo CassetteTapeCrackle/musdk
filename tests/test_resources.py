@@ -64,3 +64,12 @@ def test_resolve_calibration_known_cases_and_recipe_shortcuts(tmp_path, monkeypa
     assert resolve_calibration("missing.json") == Path("missing.json")
     assert resolve_known_cases("missing") == Path("missing")
     assert resolve_recipe("missing") == Path("missing")
+
+
+def test_resolve_in_dir_never_appends_json_to_absolute_paths_outside_base(tmp_path):
+    sibling = tmp_path / "cal.json"
+    sibling.write_text("{}")
+    bare_abs = tmp_path / "cal"
+    assert resolve_calibration(bare_abs) == bare_abs
+    assert resolve_known_cases(bare_abs) == bare_abs
+    assert resolve_recipe(bare_abs) == bare_abs

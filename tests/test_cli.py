@@ -875,9 +875,14 @@ def test_serve_prints_startup_summary_and_warnings(monkeypatch, capsys):
 def test_ui_forwards_to_checkout_script_and_errors_cleanly_when_absent(monkeypatch, tmp_path, capsys):
     script = tmp_path / "app.py"
     script.write_text("calls = []\n\ndef main(argv):\n    calls.append(argv)\n    return 3\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, "musdk_ui_app", raising=False)
     monkeypatch.setattr(cli, "_find_ui_script", lambda: script)
-    assert cli.main(["ui", "table", "--browser"]) == 3
-    assert sys.modules["musdk_ui_app"].calls == [["table", "--browser"]]
+    try:
+        assert cli.main(["ui", "table", "--browser"]) == 3
+        assert sys.modules["musdk_ui_app"].calls == [["table", "--browser"]]
+    finally:
+        sys.modules.pop("musdk_ui_app", None)
     monkeypatch.setattr(cli, "_find_ui_script", lambda: None)
     assert cli.main(["ui", "table"]) == 1
     assert "musdk serve" in capsys.readouterr().err
