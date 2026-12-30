@@ -136,6 +136,8 @@ class DesktopController:
         if glass not in GLASS_MODES:
             raise ValueError(f"unknown glass {glass!r}; choose from {', '.join(GLASS_MODES)}")
         self._glass = glass
+        if known_cases_file is not None and not Path(known_cases_file).is_file():
+            raise ValueError(f"known-cases file not found: {known_cases_file}")
         self._known_cases_path = Path(known_cases_file) if known_cases_file else bundled_known_cases(app_name)
         known_cases = known_cases or known_cases_file is not None
         if known_cases and self._known_cases_path is None:
@@ -234,6 +236,8 @@ class DesktopController:
     def set_options(self, reasoning: bool | None = None, known_cases: bool | None = None) -> dict:
         """Turn the reasoning layer and the known-case store on or off without reloading the model."""
         with self._lock:
+            if reasoning is False and known_cases is True:
+                return {"ok": False, "error": "Known cases require reasoning to stay on."}
             new_reasoning = self._reasoning if reasoning is None else bool(reasoning)
             new_known = self._known_cases if known_cases is None else bool(known_cases)
             if known_cases:

@@ -329,6 +329,14 @@ def test_set_options_refuses_known_cases_without_a_file(monkeypatch):
     assert controller.get_bootstrap()["options"]["knownCasesAvailable"] is False
 
 
+def test_missing_known_cases_file_and_contradictory_options_are_rejected(tmp_path):
+    with pytest.raises(ValueError, match="known-cases file not found"):
+        _controller(known_cases_file=tmp_path / "missing.json")
+    controller = _controller()
+    contradictory = controller.set_options(reasoning=False, known_cases=True)
+    assert contradictory["ok"] is False and "reasoning" in contradictory["error"].lower()
+
+
 def test_ui_server_post_options_updates_bootstrap_and_telemetry():
     server, url = ui_app.start_ui_server(UI_DIR, _controller())
     try:
