@@ -235,3 +235,102 @@ def test_cli_lists_models_and_reports_a_missing_download(staged, capsys):
     assert cli.main(["models", "fetch", "toy-model", "--from", str(staged)]) == 0
     assert cli.main(["models", "path", "toy-model"]) == 0
     assert cli.main(["models", "fetch", "nope"]) == 1
+
+
+def _install(*names):
+    """Fake-install manifest models into the cache the environment points at."""
+    entries = manifest.load_manifest()
+    for name in names:
+        root = manifest.model_dir(name)
+        for relative in (*entries[name].files, artifacts.CHECKSUM_FILE):
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / relative).write_text("x")
+
+
+@pytest.fixture
+def cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUSDK_CACHE_DIR", str(tmp_path / "cache"))
+    return tmp_path / "cache" / "models"
+
+
+def test_short_alias_names_base_and_v2_entries():
+    entries = manifest.load_manifest()
+    assert manifest.short_alias(entries["crivo-68m-v2-onnx-int8"]) == "crivo-v2"
+    assert manifest.short_alias(entries["laya-v2-pruned2-onnx-int8"]) == "laya-v2"
+    assert manifest.short_alias(entries["crivo-68m-base-onnx-int8"]) == "crivo-base"
+    assert manifest.short_alias(entries["laya-base-onnx-int8"]) == "laya-base"
+
+
+def test_resolve_entry_is_app_aware_and_rejects_ambiguous_bare_family():
+    def name(model, app):
+        return manifest.resolve_entry(model, app=app).name
+
+    assert name("laya", "todo") == "laya-v2-pruned2-onnx-int8"
+    assert name("laya", "table") == "laya-base-onnx-int8"
+    assert name("laya-base", "todo") == "laya-base-onnx-int8"
+    assert name("laya-v2", "table") == "laya-v2-pruned2-onnx-int8"
+    assert name("laya-todo", None) == "laya-v2-pruned2-onnx-int8"
+    with pytest.raises(manifest.ModelFetchError, match="laya-v2.*laya-base|laya-base.*laya-v2"):
+        manifest.resolve_entry("laya", app=None)
+    assert manifest.resolve_entry("unknown") is None
+
+
+def test_resolve_entry_prefers_installed_compatible_model_when_requested(cache):
+    _install("laya-base-onnx-int8")
+    assert manifest.resolve_entry("laya", app="todo", prefer_installed=True).name == "laya-base-onnx-int8"
+    assert manifest.resolve_entry("laya", app="todo", prefer_installed=False).name == "laya-v2-pruned2-onnx-int8"
+
+
+def test_default_installed_model_prefers_app_match_over_base(cache):
+    assert manifest.default_installed_model("todo") is None
+    _install("laya-base-onnx-int8", "crivo-68m-v2-onnx-int8")
+    assert manifest.default_installed_model("todo").name == "crivo-68m-v2-onnx-int8"
+    assert manifest.default_installed_model("table").name == "laya-base-onnx-int8"
+    assert manifest.default_installed_model("todo", cache_dir=cache / "elsewhere") is None
+
+
+def test_default_installed_model_ignores_models_fitted_for_another_app(cache):
+    _install("crivo-68m-v2-onnx-int8")
+    assert manifest.default_installed_model("table") is None
+
+
+def test_resolve_model_spec_auto_wires_backend_calibration_and_warnings(cache, tmp_path, monkeypatch):
+    configs = RESOURCE_DIRS["configs"]
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "laya").mkdir()
+    _install("laya-v2-pruned2-onnx-int8")
+
+    assert manifest.resolve_model_spec(None, None, "todo") is None
+    local = manifest.resolve_model_spec("laya", "laya-onnx", "todo")  # a local directory beats the alias
+    assert (local.backend, local.model_path, local.entry) == ("laya-onnx", "laya", None)
+    with pytest.raises(ValueError, match="--backend"):
+        manifest.resolve_model_spec("laya", None, "todo")
+
+    resolved = manifest.resolve_model_spec("laya-v2", None, "todo")
+    assert resolved.backend == "laya-onnx"
+    assert resolved.model_path == str(manifest.model_dir("laya-v2-pruned2-onnx-int8"))
+    assert resolved.calibration == configs / "laya-v2.json"
+    assert resolved.warnings == ()
+    assert manifest.resolve_model_spec("laya-v2", None, "todo", no_calibration=True).calibration is None
+    assert manifest.resolve_model_spec("laya-v2", None, "todo", allow_calibration=False).calibration is None
+    explicit = tmp_path / "mine.json"
+    assert manifest.resolve_model_spec("laya-v2", None, "todo", calibration=explicit).calibration == explicit
+
+    other_app = manifest.resolve_model_spec("laya-v2", None, "table")
+    assert other_app.calibration is None
+    assert any("laya-base" in warning for warning in other_app.warnings)
+
+    with pytest.raises(ValueError, match="crivo-onnx"):
+        manifest.resolve_model_spec("laya-v2", "crivo-onnx", "todo")
+    with pytest.raises(manifest.ModelFetchError, match="musdk models fetch laya-base"):
+        manifest.resolve_model_spec("laya-base", None, "table")
+    assert manifest.resolve_model_spec("laya-base", None, "table", require_installed=False).entry.name == "laya-base-onnx-int8"
+    passthrough = manifest.resolve_model_spec("some/where", "crivo-onnx", "todo")
+    assert (passthrough.backend, passthrough.model_path, passthrough.entry) == ("crivo-onnx", "some/where", None)
+    with pytest.raises(ValueError, match="--backend"):
+        manifest.resolve_model_spec("some/where", None, "todo")
+
+
+def test_resolve_model_spec_names_the_fetch_command_for_an_uninstalled_model(cache):
+    with pytest.raises(manifest.ModelFetchError, match="musdk models fetch laya-v2"):
+        manifest.resolve_model_spec("laya-v2", None, "todo")
