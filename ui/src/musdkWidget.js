@@ -228,6 +228,8 @@ export function createMuSDKWidget(mountEl, options = {}) {
     state.busy = Boolean(busy);
     root.dataset.busy = String(state.busy);
     sendButton.disabled = state.busy;
+    confirmButton.disabled = state.busy;
+    cancelButton.disabled = state.busy;
     renderMessages();
   }
 
