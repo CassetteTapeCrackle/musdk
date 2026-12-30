@@ -1,10 +1,18 @@
 # MuSDK™ ONNX Runtime backends (weight-only int8)
 
-Two CPU backends run fine-tuned models through ONNX Runtime without importing torch or
-transformers at inference time. They need the `model` extra (`numpy`, `onnxruntime`, `tokenizers`).
+Three CPU backends run models through ONNX Runtime without importing torch or transformers at
+inference time. They need the `model` extra (`numpy`, `onnxruntime`, `tokenizers`).
 
 - `laya-onnx` runs a Laya artifact (ModernBERT-large encoder).
 - `crivo-onnx` runs a Crivo artifact.
+- `bekko` runs a Bekko model folder (a port of `github.com/hotchpotch/bekko-system-one`, MIT). Point
+  `--model` at a release's `onnx_browser/` folder. It reads the graph file named by `model_file` in
+  its `manifest.json`, so the file need not be called `model.onnx`.
+
+The two artifacts `musdk models` installs (`laya-v2-pruned2-onnx-int8`, `crivo-68m-v2-onnx-int8`) are
+example fine-tunes for the `todo` app, not general-purpose models. For your own app, fine-tune a
+base model (`convaiinnovations/laya` or `tardellirs/crivo-68m` from Hugging Face) and build the
+artifact below.
 
 Both use ONNX Runtime's `com.microsoft.MatMulNBits` weight-only int8 operator, so activations stay
 in fp32. Quantizer settings: Laya block size 64, accuracy level 4. Crivo block size 32, accuracy
@@ -14,9 +22,12 @@ level 4, with the scorer kept in fp32.
 
 | Backend | Files |
 | --- | --- |
-| `laya-onnx` | `model.onnx`, `model.onnx.data`, `rl_agent_config.json`, `tokenizer/tokenizer.json` |
+| `laya-onnx` | `model.onnx`, `model.onnx.data`, `rl_agent_config.json`, `tokenizer/tokenizer.json`, `tokenizer/tokenizer_config.json` |
 | `crivo-onnx` | `model.onnx`, `model.onnx.data`, `config.json`, `tokenizer.json`, `tokenizer_config.json` |
+| `bekko` | `manifest.json`, the graph named by `model_file` in `manifest.json`, `tokenizer.json` |
 
+The Laya runtime loads only `tokenizer/tokenizer.json`. `tokenizer/tokenizer_config.json` is in the
+layout because the build copies the whole `tokenizer/` folder and the published manifest lists it.
 `model.onnx` holds the graph and `model.onnx.data` the external weights. `musdk doctor --model DIR
 --backend laya-onnx --verify` checks the layout and the `checksums.json` next to the files.
 
@@ -30,14 +41,15 @@ See [models.md](models.md) for the manifest, the cache and the licenses.
 
 ## Build one
 
-The build tools need the `onnx` extra (torch, transformers, safetensors, onnx, numpy). The Laya
+The build tools need the `onnx` extra (torch, transformers, safetensors, onnx, numpy,
+huggingface-hub) or the `train` extra, which adds the `laya` package for fine-tuning. The Laya
 exporter and quantizer are vendored from `github.com/gqgs/laya-onnx` (Apache-2.0) in
 `musdk/tools/laya_onnx/`.
 
     musdk build-onnx --family laya --checkpoint path/to/laya-checkpoint --out out/laya-onnx-int8
     musdk build-onnx --family crivo --checkpoint path/to/crivo-checkpoint --out out/crivo-onnx-int8
 
-`--dry-run` prints the exact command. A successful build writes `checksums.json`. If torch lives in
+`--dry-run` prints the exact command. Build into a new, empty `--out` directory. A successful build writes `checksums.json`. If torch lives in
 another interpreter, pass `--python /path/to/python`; that interpreter needs musdk installed.
 
 ## Run one

@@ -23,6 +23,17 @@ Third-party and model licenses
   copies of the software, subject to the above copyright notice and this permission notice being
   included in all copies or substantial portions of the software. THE SOFTWARE IS PROVIDED "AS IS",
   WITHOUT WARRANTY OF ANY KIND.
-- Model weights are not part of this repository and keep their own licenses:
-  Crivo is CC-BY-NC-4.0 (non-commercial use only), Laya's base model is Apache-2.0.
-  The AGPL applies to the MuSDK code, not to model weights you download or train.
+- Model weights are not part of this repository and keep their own licenses. The AGPL applies to the
+  MuSDK code, not to model weights you download or train.
+  - Laya: the base model convaiinnovations/laya (https://huggingface.co/convaiinnovations/laya) is
+    Apache-2.0. The vendored exporter in src/musdk/tools/laya_onnx/ is listed above.
+  - Crivo: the base model tardellirs/crivo-68m is licensed CC-BY-NC-4.0 (non-commercial use only).
+    Attribution for the fine-tuned model crivo-68m-v2-onnx-int8 and for anything else derived from it:
+      Creator: tardellirs
+      Title: crivo-68m
+      Source: https://huggingface.co/tardellirs/crivo-68m
+      License: Creative Commons Attribution-NonCommercial 4.0 International (CC-BY-NC-4.0),
+        https://creativecommons.org/licenses/by-nc/4.0/
+      Changes: the weights were fine-tuned by the MuSDK author for the to-do app, then quantized
+        to weight-only int8 ONNX (MatMulNBits, block size 32, fp32 scorer and embeddings).
+    The same text is in docs/models.md. Keep it with any copy or derivative you distribute.
