@@ -13,6 +13,8 @@ import json
 from collections import Counter
 from pathlib import Path
 
+from musdk.eval.folds import ensure_not_heldout
+
 NOUL_CRITERIA = {"false": "", "true": ""}
 
 
@@ -54,7 +56,8 @@ def to_crivo_row(example: dict[str, object]) -> dict[str, object]:
 
 def validation_request_ids(request_ids: set[str], val_fraction: float) -> set[str]:
     ordered = sorted(request_ids, key=lambda rid: hashlib.sha256(rid.encode("utf-8")).hexdigest())
-    count = max(1, round(len(ordered) * val_fraction)) if ordered else 0
+    # Keep at least one request in train: a single request goes to train, val stays empty.
+    count = min(max(1, round(len(ordered) * val_fraction)), len(ordered) - 1) if ordered else 0
     return set(ordered[:count])
 
 
@@ -73,6 +76,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 0.0 < args.val_fraction < 1.0:
         parser.error("--val-fraction must be between 0 and 1")
+    try:
+        ensure_not_heldout(args.input)
+        ensure_not_heldout(args.out_dir)
+    except ValueError as error:
+        parser.error(str(error))
 
     examples = load_examples(args.input)
     if not examples:

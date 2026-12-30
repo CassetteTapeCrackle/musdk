@@ -3,7 +3,9 @@
 import copy
 import json
 
-from musdk.eval import OracleBackend
+import pytest
+
+from musdk.eval import OracleBackend, training_data
 from musdk.eval.training_data import (
     export_dataset,
     load_examples,
@@ -218,3 +220,129 @@ def test_cli_fails_cleanly_on_invalid_dataset(tmp_path, capsys):
 
     assert main(["--file", str(path), "--out", str(out)]) == 1
     assert "reference_date" in capsys.readouterr().err
+
+
+def _write_dataset(path, requests):
+    path.write_text(json.dumps({"reference_date": "2026-12-28", "requests": requests}),
+                    encoding="utf-8")
+
+
+def _failing_request(request_id="train-fail"):
+    return {
+        "id": request_id,
+        "request": "add milk and add milk",
+        "category": "multi_step",
+        "expected_outcome": "done",
+        "expected_calls": [
+            {"tool": "add_task", "args": {"title": "milk"}},
+            {"tool": "add_task", "args": {"title": "milk"}},
+        ],
+        "expected_pending": None,
+        "expected_ask_for": [],
+    }
+
+
+def test_failed_trajectories_carry_the_outcome_in_skipped_reasons():
+    dataset = sample_dataset()
+    dataset["requests"].append(_failing_request())
+
+    result = export_dataset(dataset)
+
+    assert "outcome" in result.skipped_reasons["train-fail"]
+    assert set(result.skipped_reasons) == set(result.skipped_ids)
+
+
+def test_cli_prints_skip_reasons_to_stderr(tmp_path, capsys):
+    path = tmp_path / "data.json"
+    dataset = sample_dataset()
+    _write_dataset(path, dataset["requests"] + [_failing_request()])
+
+    assert main(["--file", str(path), "--out", str(tmp_path / "out.jsonl")]) == 0
+
+    assert "skipped train-fail: outcome" in capsys.readouterr().err
+
+
+def test_cli_exits_non_zero_when_every_trajectory_fails(tmp_path, capsys):
+    path = tmp_path / "data.json"
+    _write_dataset(path, [_failing_request()])
+    out = tmp_path / "out.jsonl"
+
+    assert main(["--file", str(path), "--out", str(out)]) == 1
+
+    err = capsys.readouterr().err
+    assert "skipped train-fail" in err and "none of 1 trajectories succeeded" in err
+    assert not out.exists()
+
+
+def test_conflicting_labels_for_the_same_question_are_reported(monkeypatch):
+    def fake_replay(record, today, spec):
+        label = "yes" if record.id == "train-001" else "no"
+        return [{"request_id": record.id, "category": record.category, "state": {},
+                 "question": "q?", "options": ["no", "yes"], "kind": "noul",
+                 "label": label, "label_index": 0}], None
+
+    monkeypatch.setattr(training_data, "_replay_record", fake_replay)
+
+    result = export_dataset(sample_dataset())
+
+    assert len(result.examples) == 1 and result.examples[0]["request_id"] == "train-001"
+    assert result.duplicates_removed == 3
+    assert len(result.label_conflicts) == 3
+    assert "train-001 labels 'yes'" in result.label_conflicts[0]
+
+
+def test_cli_reports_custom_state_loader_failures_cleanly(tmp_path, capsys, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise KeyError("tasks")
+
+    monkeypatch.setattr(training_data, "export_datasets", broken)
+    path = tmp_path / "data.json"
+    _write_dataset(path, sample_dataset()["requests"])
+
+    assert main(["--file", str(path), "--out", str(tmp_path / "out.jsonl")]) == 1
+    assert "KeyError" in capsys.readouterr().err
+
+
+def test_duplicate_request_ids_across_files_are_rejected_naming_both(tmp_path, capsys):
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    request = sample_dataset()["requests"][0]
+    _write_dataset(first, [request])
+    _write_dataset(second, [request])
+
+    assert main(["--file", str(first), "--file", str(second), "--out", str(tmp_path / "o.jsonl")]) == 1
+
+    err = capsys.readouterr().err
+    assert "train-001" in err and "first.json" in err and "second.json" in err
+
+
+def test_heldout_paths_are_refused_for_input_output_and_loaders(tmp_path, capsys):
+    heldout = tmp_path / "heldout"
+    heldout.mkdir()
+    _write_dataset(heldout / "data.json", sample_dataset()["requests"])
+    ok = tmp_path / "ok.json"
+    _write_dataset(ok, sample_dataset()["requests"])
+
+    assert main(["--file", str(heldout / "data.json"), "--out", str(tmp_path / "o.jsonl")]) == 1
+    assert "heldout" in capsys.readouterr().err
+    assert main(["--file", str(ok), "--out", str(heldout / "o.jsonl")]) == 1
+    assert "heldout" in capsys.readouterr().err
+    assert not (heldout / "o.jsonl").exists()
+    with pytest.raises(ValueError, match="heldout"):
+        write_examples(heldout / "o.jsonl", [])
+    with pytest.raises(ValueError, match="heldout"):
+        load_examples(heldout / "o.jsonl")
+
+
+def test_cli_accepts_apps_registered_after_import(tmp_path, capsys, monkeypatch):
+    from dataclasses import replace
+
+    from musdk.contract import registry
+
+    monkeypatch.setattr(registry, "APPS_BY_NAME", dict(registry.APPS_BY_NAME))
+    monkeypatch.setattr(registry, "APP_NAMES", registry.APP_NAMES)
+    registry.register_app(replace(registry.get_app("todo"), name="late-todo"))
+    path = tmp_path / "data.json"
+    _write_dataset(path, sample_dataset()["requests"])
+
+    assert main(["--app", "late-todo", "--file", str(path), "--out", str(tmp_path / "o.jsonl")]) == 0

@@ -27,7 +27,8 @@ from datetime import date
 from pathlib import Path
 
 from musdk.backends.registry import backend_names, build_backend
-from musdk.contract.registry import APP_NAMES, AppSpec, resolve_app
+from musdk.contract import registry
+from musdk.contract.registry import AppSpec, resolve_app
 from musdk.contract.schema import Risk
 from musdk.eval import (
     OracleBackend,
@@ -54,7 +55,9 @@ RISKS: tuple[Risk, ...] = ("add", "edit", "delete")
 DEFAULT_TEMPERATURE_GRID = tuple(round(0.25 * step, 2) for step in range(1, 17))
 DEFAULT_THRESHOLD_GRID = (0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95)
 MIN_GROUP_EXAMPLES = 2
+FIT_FOLDS = ("tuning", "calibration")
 TEMPERATURE_PENALTY = 0.01
+PROBABILITY_FLOOR = 1e-12
 
 
 def question_group(question: str) -> str:
@@ -82,6 +85,15 @@ def _positive_probs(probs: Sequence[float]) -> list[float]:
     return [probability / total for probability in checked]
 
 
+def floor_probabilities(probs: Sequence[float]) -> list[float]:
+    """Lift finite non-negative probabilities to PROBABILITY_FLOOR so a model's 0.0 never reaches a log.
+
+    Negative, NaN and infinite values are left alone for the positive-and-finite check to reject.
+    """
+    return [max(probability, PROBABILITY_FLOOR) if math.isfinite(probability) and probability >= 0
+            else probability for probability in probs]
+
+
 def temperature_scale(probs: Sequence[float], temperature: float) -> list[float]:
     """Softmax(log(probs) / temperature), after checking positive finite probs and normalising."""
     if not math.isfinite(temperature) or temperature <= 0:
@@ -89,7 +101,7 @@ def temperature_scale(probs: Sequence[float], temperature: float) -> list[float]
     normalized = _positive_probs(probs)
     logs = [math.log(probability) / temperature for probability in normalized]
     top = max(logs)
-    weights = [math.exp(value - top) for value in logs]
+    weights = [max(math.exp(value - top), PROBABILITY_FLOOR) for value in logs]
     total = sum(weights)
     return [weight / total for weight in weights]
 
@@ -100,6 +112,8 @@ class Calibration:
 
     def __post_init__(self) -> None:
         for group, temperature in self.temperatures.items():
+            if group not in GROUPS:
+                raise ValueError(f"unknown calibration group {group!r}; choose from {', '.join(GROUPS)}")
             if not math.isfinite(temperature) or temperature <= 0:
                 raise ValueError(f"temperature for {group!r} must be positive and finite, got {temperature!r}")
 
@@ -118,7 +132,8 @@ class CalibratedBackend(Backend):
 
     def _choice(self, state: State, question: str, options: list[str], kind: Kind) -> Decision:
         decision = self.backend.choice(state, question, options, kind)
-        probs = temperature_scale(decision.probs, self.calibration.temperature_for(question))
+        probs = temperature_scale(floor_probabilities(decision.probs),
+                                  self.calibration.temperature_for(question))
         return Decision(question, options, probs, kind, prompt_tokens=decision.prompt_tokens,
                         is_replayed=decision.is_replayed)
 
@@ -151,7 +166,7 @@ def _checked_pair(item: CalibrationPair | Mapping[str, object]
 
 
 def _nll(probs: list[float], true_index: int, temperature: float) -> float:
-    return -math.log(temperature_scale(probs, temperature)[true_index])
+    return -math.log(max(temperature_scale(probs, temperature)[true_index], PROBABILITY_FLOOR))
 
 
 def _temperature_objective(examples: list[tuple[list[float], int]], temperature: float) -> float:
@@ -266,7 +281,7 @@ class _ReplayCollector(Backend):
             )
             return truth
         try:
-            probs = tuple(_positive_probs(answer.probs))
+            probs = tuple(_positive_probs(floor_probabilities(answer.probs)))
         except ValueError as error:
             self.errors.append(f"{self.record_id}: invalid probabilities on {question!r}: {error}")
             return truth
@@ -504,7 +519,7 @@ def fit_risk_thresholds_on_fold(
     app: AppSpec | str = "todo",
 ) -> ThresholdResult:
     """Fit thresholds on one tuning or calibration fold; validation and heldout paths are refused."""
-    if fold not in ("tuning", "calibration"):
+    if fold not in FIT_FOLDS:
         raise ValueError(f"threshold fitting fold must be 'tuning' or 'calibration', got {fold!r}")
     spec = resolve_app(app)
     source = ensure_not_heldout(dataset_path)
@@ -531,7 +546,7 @@ def _number_mapping(raw: object, where: str) -> dict[str, float]:
 
 def load_calibration_file(path: Path | str) -> tuple[dict[str, float], dict[str, float] | None]:
     """Read temperatures and optional thresholds from a report or a plain temperatures dict."""
-    source = Path(path)
+    source = ensure_not_heldout(path)
     try:
         raw = json.loads(source.read_text(encoding="utf-8"))
     except OSError as error:
@@ -547,6 +562,29 @@ def load_calibration_file(path: Path | str) -> tuple[dict[str, float], dict[str,
             raw_thresholds, f"calibration file {source}: thresholds")
         return temperatures, thresholds
     return _number_mapping(raw, f"calibration file {source}"), None
+
+
+def filter_records_by_fold(
+    records: Iterable[RequestRecord | Mapping[str, object]],
+    folds_path: Path | str,
+    fold: str,
+) -> list[RequestRecord | Mapping[str, object]]:
+    """Keep the records a fold map assigns to the tuning or calibration fold.
+
+    Validation and heldout folds and heldout paths are refused. The fold map must cover exactly the
+    given record ids.
+    """
+    if fold not in FIT_FOLDS:
+        raise ValueError(f"fold must be one of {', '.join(FIT_FOLDS)}, got {fold!r}")
+    source = ensure_not_heldout(folds_path)
+    items = list(records)
+    ids = [item.id if isinstance(item, RequestRecord) else str(item["id"]) for item in items]
+    chosen = load_fold_map(source, expected_ids=ids).ids_in(fold)
+    return [item for item, request_id in zip(items, ids, strict=True) if request_id in chosen]
+
+
+def _progress(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
 
 
 def _load_backend(name: str, model_path: Path | str | None) -> Backend:
@@ -609,35 +647,51 @@ def _print_report(report: Mapping[str, object]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fit temperature calibration and risk thresholds on dev data.")
-    parser.add_argument("--app", choices=APP_NAMES, default="todo", help="app to calibrate for")
+    parser.add_argument("--app", choices=registry.APP_NAMES, default="todo", help="app to calibrate for")
     parser.add_argument("--file", required=True, type=Path, help="labelled dataset JSON path")
     parser.add_argument("--backend", required=True, choices=backend_names(), help="backend registry name")
     parser.add_argument("--model", type=Path, help="model path for a model backend, when one is available")
     parser.add_argument("--today", type=date.fromisoformat, help="override the dataset reference_date")
     parser.add_argument("--max-wrong-actions", type=int, default=None, metavar="INT",
                         help="maximum total wrong actions allowed when fitting thresholds")
+    parser.add_argument("--folds", type=Path, help="fold map JSON; fit on one of its folds only")
+    parser.add_argument("--fold", choices=FIT_FOLDS,
+                        help="fold to fit on (needs --folds; defaults to calibration)")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
+    if args.fold is not None and args.folds is None:
+        print("error: --fold needs --folds", file=sys.stderr)
+        return 1
     if args.max_wrong_actions is not None and args.max_wrong_actions < 0:
         print("error: --max-wrong-actions must be non-negative", file=sys.stderr)
         return 1
     try:
+        source = ensure_not_heldout(args.file)
+        if args.folds is not None:
+            ensure_not_heldout(args.folds)
         backend = _load_backend(args.backend, args.model)
-        with args.file.open(encoding="utf-8") as file:
+        with source.open(encoding="utf-8") as file:
             dataset = json.load(file)
         today, records = validate_dataset(dataset, args.today, args.app)
+        if args.folds is not None:
+            records = filter_records_by_fold(records, args.folds, args.fold or "calibration")
+            if not records:
+                raise ValueError(f"fold {args.fold or 'calibration'!r} has no requests in {args.folds}")
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    _progress(f"collecting calibration pairs from {len(records)} requests")
     pairs = collect_calibration_pairs(records, backend, today, app=args.app)
     if not pairs.pairs:
         print("error: no calibration pairs collected", file=sys.stderr)
         for error in pairs.errors:
             print(error, file=sys.stderr)
         return 1
+    _progress(f"fitting temperatures on {len(pairs.pairs)} pairs")
     calibration = fit_temperatures(pairs.pairs)
     metrics = compare_calibration(pairs.pairs, calibration)
     calibrated = CalibratedBackend(backend, calibration)
+    _progress("fitting risk thresholds")
     result = fit_risk_thresholds(records, calibrated, today,
                                  max_wrong_actions=args.max_wrong_actions, app=args.app)
     report = _report(pairs, calibration, metrics, result, backend.name)

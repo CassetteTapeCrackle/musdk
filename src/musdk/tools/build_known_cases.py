@@ -12,7 +12,8 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
-from musdk.contract.registry import APP_NAMES, AppSpec, resolve_app
+from musdk.contract import registry
+from musdk.contract.registry import AppSpec, resolve_app
 from musdk.eval import validate_dataset
 from musdk.eval.folds import ensure_not_heldout
 
@@ -50,6 +51,7 @@ def build_cases(paths: Iterable[Path | str],
 
 
 def write_cases(cases: dict[str, list[dict[str, object]]], out: Path) -> None:
+    out = ensure_not_heldout(out)
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(cases, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -60,10 +62,11 @@ def write_cases(cases: dict[str, list[dict[str, object]]], out: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build a known-case store from labelled dataset files.")
     parser.add_argument("datasets", nargs="+", type=Path, help="labelled dataset JSON files")
-    parser.add_argument("--app", choices=APP_NAMES, default="todo", help="app the datasets target")
+    parser.add_argument("--app", choices=registry.APP_NAMES, default="todo", help="app the datasets target")
     parser.add_argument("--out", required=True, type=Path, help="output known-case JSON path")
     args = parser.parse_args(argv)
     try:
+        ensure_not_heldout(args.out)
         cases = build_cases(args.datasets, args.app)
         write_cases(cases, args.out)
     except ValueError as error:
