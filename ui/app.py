@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+"""Desktop demo of a registered app: a pywebview window (or a browser tab) over the MuSDK runtime.
+
+DesktopController holds one chat session, the active model and live memory telemetry. It returns
+plain dicts, so the same methods serve window.pywebview.api (DesktopBridge) and the local JSON
+endpoints of start_ui_server (the --browser mode, which needs no pywebview).
+
+    uv run python ui/app.py --app todo --model lexical
+    uv run python ui/app.py --app table --browser
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import importlib.util
+import json
+import os
+import resource
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from collections import deque
+from dataclasses import asdict, dataclass
+from datetime import date
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import ClassVar
+
+from musdk.backends.registry import build_backend
+from musdk.contract import registry
+from musdk.eval.calibration import CalibratedBackend, Calibration, load_calibration_file
+from musdk.models import manifest
+from musdk.resources import RESOURCE_DIRS
+from musdk.runtime import chat
+from musdk.runtime.agent import TOOL_QUESTION, Agent, Settings
+from musdk.runtime.decision import Backend
+from musdk.runtime.reasoning import ReasoningAgent
+from musdk.runtime.web import load_startup_session, persist_chat_session
+
+UI_DIR = Path(__file__).resolve().parent
+MODEL_ORDER = ("crivo", "laya", "lexical")
+GLASS_MODES = ("clear", "white")
+SAMPLES = {
+    "todo": ["mark buy milk done", "delete call the dentist", "add water plants due Friday", "add a task"],
+    "table": ["sort rows by city", "delete Ben", "set Ada's city to Bordeaux", "add row Dana"],
+}
+_KIB_PER_MIB = 1024.0
+
+
+def read_process_memory_mib() -> tuple[float, float]:
+    """(current RSS, OS peak RSS) of this process in MiB, with peak >= current > 0."""
+    current = peak = 0.0
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())], capture_output=True,
+                                 text=True, check=True).stdout
+            current = float(out.strip()) / _KIB_PER_MIB
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            current = 0.0
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024.0 * 1024.0)  # bytes on macOS
+    else:
+        try:
+            for line in Path("/proc/self/status").read_text().splitlines():
+                key, _, value = line.partition(":")
+                if key in ("VmRSS", "VmHWM"):
+                    mib = float(value.split()[0]) / _KIB_PER_MIB
+                    current, peak = (mib, peak) if key == "VmRSS" else (current, mib)
+        except (OSError, ValueError, IndexError):
+            pass
+        if peak <= 0.0:
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / _KIB_PER_MIB  # KiB on Linux
+    if current <= 0.0:
+        current = peak
+    current = max(current, 1e-3)
+    return current, max(peak, current)
+
+
+@dataclass(frozen=True)
+class ModelInfo:
+    key: str
+    label: str
+    manifest_name: str | None
+    backend: str
+    disk_mib: float
+    license: str
+    calibration: str | None  # path of the calibration file, or None
+    installed: bool
+    available: bool
+    hint: str = ""
+
+
+def discover_models() -> list[ModelInfo]:
+    """The models the demo can switch between, with whether each can load on this machine."""
+    entries = manifest.load_manifest()
+    has_onnxruntime = importlib.util.find_spec("onnxruntime") is not None
+    models = []
+    for key, label, name in (("crivo", "Crivo 68M", "crivo-68m-v2-onnx-int8"),
+                             ("laya", "Laya", "laya-v2-pruned2-onnx-int8")):
+        entry = entries[name]
+        installed = manifest.is_installed(name)
+        hint = ""
+        if not installed:
+            hint = f"musdk models fetch {name}"
+        elif not has_onnxruntime:
+            hint = "uv sync --extra model"
+        calibration = str(RESOURCE_DIRS["configs"] / entry.calibration) if entry.calibration else None
+        models.append(ModelInfo(key, label, name, entry.backend, round(entry.archive_size / (1024 * 1024), 1),
+                                entry.license, calibration, installed, installed and has_onnxruntime, hint))
+    models.append(ModelInfo("lexical", "Lexical", None, "lexical", 0, "AGPL-3.0-only", None, True, True))
+    return models
+
+
+class DesktopController:
+    """One chat session, the active model and its telemetry. Every public method returns a JSON dict."""
+
+    def __init__(self, app_name: str = "todo", model_key: str | None = None, glass: str = "clear",
+                 reasoning: bool = False, session_file: Path | None = None, today: date | None = None):
+        self._app_spec = registry.get_app(app_name)
+        if glass not in GLASS_MODES:
+            raise ValueError(f"unknown glass {glass!r}; choose from {', '.join(GLASS_MODES)}")
+        self._glass = glass
+        self._reasoning = reasoning
+        self._session_file = session_file
+        self._fixed_today = today
+        self._lock = threading.Lock()
+        self._models = {model.key: model for model in discover_models()}
+        if model_key is None:
+            model_key = next(key for key in MODEL_ORDER if self._models[key].available)
+        problem = self._model_problem(model_key)
+        if problem:
+            raise ValueError(problem)
+        self.history: list[dict] = []
+        self.rss_samples: deque[dict] = deque(maxlen=90)
+        self.request_history: deque[dict] = deque(maxlen=24)
+        self.last_request: dict | None = None
+        self.peak_rss_mib = 0.0
+        self._model_key = model_key
+        self.model_load_ms = self._load_model(model_key)
+        self._session = load_startup_session(self._app_spec, session_file)
+        self._sample(f"load:{model_key}")
+
+    # Public API: window.pywebview.api and the JSON endpoints call these.
+
+    def get_bootstrap(self) -> dict:
+        with self._lock:
+            spec = self._app_spec
+            return {**self._state_payload(), "app": spec.name, "title": spec.app.name.capitalize(),
+                    "description": spec.app.description, "glass": self._glass,
+                    "samples": list(SAMPLES.get(spec.name, []))}
+
+    def send_message(self, message: str) -> dict:
+        message = str(message or "").strip()
+        with self._lock:
+            if not message:
+                return self._state_payload()
+            return self._timed(message, lambda: chat.send(self._agent, self._session, message, self._today()))
+
+    def confirm_pending(self) -> dict:
+        with self._lock:
+            return self._timed("confirm", lambda: chat.confirm(self._agent, self._session), record_user=False)
+
+    def cancel_pending(self) -> dict:
+        with self._lock:
+            self._session, reply = chat.cancel(self._session)
+            self.history.append({"role": "assistant", "content": reply})
+            self._persist()
+            return self._state_payload()
+
+    def toggle_todo(self, task_id: int) -> dict:
+        with self._lock:
+            if self._app_spec.name != "todo":
+                return {**self._state_payload(), "ok": False, "error": "toggle_todo needs the todo app"}
+            task = next((t for t in self._session.state.tasks if t.id == int(task_id)), None)
+            if task is None:
+                return {**self._state_payload(), "ok": False, "error": f"no task {task_id}"}
+            tool = "reopen_task" if task.is_done else "complete_task"
+            self._session = chat.Session(self._app_spec.app.run(self._session.state, tool, {"task": task.id}))
+            self._persist()
+            return self._state_payload()
+
+    def reset_state(self) -> dict:
+        with self._lock:
+            self._session = chat.Session(self._app_spec.starting_state)
+            self.history.clear()
+            self._persist()
+            self._sample("reset")
+            return self._state_payload()
+
+    def switch_model(self, model_key: str) -> dict:
+        with self._lock:
+            problem = self._model_problem(model_key)
+            if problem:
+                return {"ok": False, "error": problem, "models": self._model_list(),
+                        "activeModel": self._model_key}
+            self._model_key = model_key
+            self.model_load_ms = self._load_model(model_key)
+            self._sample(f"load:{model_key}")
+            return self._state_payload()
+
+    def poll_telemetry(self) -> dict:
+        with self._lock:
+            self._sample(None)
+            return {"ok": True, "telemetry": self._telemetry()}
+
+    # Internals: called with the lock held.
+
+    def _model_problem(self, model_key: str) -> str:
+        model = self._models.get(model_key)
+        if model is None:
+            return f"unknown model {model_key!r}; choose from {', '.join(self._models)}"
+        if not model.available:
+            return f"{model.label} is not available on this machine; run: {model.hint}"
+        return ""
+
+    def _load_model(self, model_key: str) -> float:
+        """Build the agent for model_key, replacing the old one; return the load time in ms."""
+        model = self._models[model_key]
+        self._agent = None
+        gc.collect()  # let the old model go before the new one loads, so RSS shows the swap
+        t0 = time.perf_counter()
+        path = str(manifest.model_dir(model.manifest_name)) if model.manifest_name else None
+        backend: Backend = build_backend(model.backend, path)
+        settings = None
+        if model.calibration and Path(model.calibration).is_file():
+            temperatures, thresholds = load_calibration_file(model.calibration)
+            backend = CalibratedBackend(backend, Calibration(temperatures))
+            if thresholds is not None:
+                settings = Settings(act_at={**Settings().act_at, **thresholds})
+        agent: Agent | ReasoningAgent = Agent(self._app_spec.app, backend, settings)
+        if self._reasoning:
+            agent = ReasoningAgent(agent, app=self._app_spec.app, split=True)
+        self._agent = agent
+        elapsed = (time.perf_counter() - t0) * 1000.0
+        gc.collect()
+        return elapsed
+
+    def _base_backend(self) -> Backend:
+        """The backend the agent asks: its trace holds every decision of a request."""
+        return getattr(self._agent, "agent", self._agent).backend
+
+    def _today(self) -> date:
+        return self._fixed_today or date.today()
+
+    def _timed(self, label: str, step, record_user: bool = True) -> dict:
+        """Run one chat step and record its trace, timing and memory."""
+        backend = self._base_backend()
+        before = len(backend.trace)
+        t0 = time.perf_counter()
+        self._session, reply = step()
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        new_decisions = backend.trace[before:]
+        trace = [{"question": d.question, "kind": d.kind, "choice": d.choice, "confidence": d.confidence,
+                  "latencyMs": d.latency_s * 1000.0, "optionsCount": len(d.options),
+                  "promptTokens": d.prompt_tokens} for d in new_decisions]
+        tool_questions = sum(d.question == TOOL_QUESTION for d in new_decisions)
+        calls = sum(line.startswith("Done:") for line in reply.split("\n\n"))
+        step_count = tool_questions or (max(1, calls) if new_decisions else 0)
+        if self._session.can_confirm:
+            outcome = "confirm"
+        elif self._session.pending is not None:
+            outcome = "ask"
+        elif reply.startswith("Done:"):
+            outcome = "done"
+        elif reply.startswith("I stopped:"):
+            outcome = "decline"
+        else:
+            outcome = "query"
+        if record_user:
+            self.history.append({"role": "user", "content": label})
+        self.history.append({"role": "assistant", "content": reply})
+        sample = self._sample("req")
+        request = {"request": label, "outcome": outcome, "latencyMs": elapsed_ms, "stepCount": step_count,
+                   "questionCount": len(new_decisions), "model": self._model_key, "trace": trace,
+                   "rssMib": sample["rssMib"], "peakMib": sample["peakMib"], "at": sample["t"]}
+        self.request_history.append(request)
+        self.last_request = request
+        self._persist()
+        return {**self._state_payload(), "reply": reply, "request": request}
+
+    def _persist(self) -> None:
+        persist_chat_session(self._session_file, self._session, self._app_spec.name)
+
+    def _sample(self, event: str | None) -> dict:
+        rss, os_peak = read_process_memory_mib()
+        self.peak_rss_mib = max(self.peak_rss_mib, os_peak, rss)
+        sample = {"t": time.time(), "rssMib": rss, "peakMib": self.peak_rss_mib, "event": event}
+        self.rss_samples.append(sample)
+        return sample
+
+    def _model_list(self) -> list[dict]:
+        return [asdict(model) for model in self._models.values()]
+
+    def _pending(self) -> dict | None:
+        pending = self._session.pending
+        if pending is None:
+            return None
+        args = {name: value.isoformat() if isinstance(value, date) else value for name, value in pending.args.items()}
+        return {"canConfirm": self._session.can_confirm, "tool": pending.tool, "args": args,
+                "missing": list(self._session.missing),
+                "targetId": pending.args.get("task") or pending.args.get("row")}
+
+    def _telemetry(self) -> dict:
+        model = self._models[self._model_key]
+        return {"rssMib": self.rss_samples[-1]["rssMib"] if self.rss_samples else 0.0,
+                "peakMib": self.peak_rss_mib, "modelLoadMs": self.model_load_ms,
+                "activeModel": model.key, "activeBackend": model.backend, "activeModelLabel": model.label,
+                "activeModelDiskMib": model.disk_mib, "requestCount": len(self.request_history),
+                "totalQuestions": sum(r["questionCount"] for r in self.request_history),
+                "samples": list(self.rss_samples),
+                "recentLatencies": [r["latencyMs"] for r in self.request_history],
+                "lastRequest": self.last_request}
+
+    def _state_payload(self) -> dict:
+        headers, rows = self._app_spec.view_state(self._session.state)
+        return {"ok": True, "headers": headers, "rows": rows,
+                "snapshot": self._app_spec.app.snapshot(self._session.state),
+                "models": self._model_list(), "activeModel": self._model_key, "history": list(self.history),
+                "pending": self._pending(), "telemetry": self._telemetry()}
+
+
+class DesktopBridge:
+    """The object pywebview exposes as window.pywebview.api."""
+
+    def __init__(self, controller: DesktopController):
+        self._controller = controller
+
+    def get_bootstrap(self) -> dict:
+        return self._controller.get_bootstrap()
+
+    def send_message(self, message: str) -> dict:
+        return self._controller.send_message(message)
+
+    def confirm_pending(self) -> dict:
+        return self._controller.confirm_pending()
+
+    def cancel_pending(self) -> dict:
+        return self._controller.cancel_pending()
+
+    def toggle_todo(self, task_id: int) -> dict:
+        return self._controller.toggle_todo(task_id)
+
+    def reset_state(self) -> dict:
+        return self._controller.reset_state()
+
+    def switch_model(self, model_key: str) -> dict:
+        return self._controller.switch_model(model_key)
+
+    def poll_telemetry(self) -> dict:
+        return self._controller.poll_telemetry()
+
+
+def _routes(controller: DesktopController) -> dict[tuple[str, str], object]:
+    return {
+        ("GET", "/api/bootstrap"): lambda body: controller.get_bootstrap(),
+        ("GET", "/api/telemetry"): lambda body: controller.poll_telemetry(),
+        ("POST", "/api/send"): lambda body: controller.send_message(body.get("message", "")),
+        ("POST", "/api/confirm"): lambda body: controller.confirm_pending(),
+        ("POST", "/api/cancel"): lambda body: controller.cancel_pending(),
+        ("POST", "/api/toggle_todo"): lambda body: controller.toggle_todo(int(body.get("taskId", 0))),
+        ("POST", "/api/reset"): lambda body: controller.reset_state(),
+        ("POST", "/api/switch_model"): lambda body: controller.switch_model(str(body.get("model", ""))),
+    }
+
+
+class _Handler(SimpleHTTPRequestHandler):
+    routes: ClassVar[dict] = {}
+
+    def do_GET(self) -> None:
+        if not self._api("GET", {}):
+            super().do_GET()
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        except json.JSONDecodeError:
+            body = None
+        if not isinstance(body, dict):
+            self._reply(400, {"ok": False, "error": "the body must be a JSON object"})
+        elif not self._api("POST", body):
+            self._reply(404, {"ok": False, "error": f"no endpoint {self.path}"})
+
+    def _api(self, method: str, body: dict) -> bool:
+        route = self.routes.get((method, self.path.split("?", 1)[0]))
+        if route is None:
+            return False
+        try:
+            self._reply(200, route(body))
+        except (ValueError, TypeError) as error:
+            self._reply(400, {"ok": False, "error": str(error)})
+        return True
+
+    def _reply(self, status: int, payload: dict) -> None:
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def start_ui_server(ui_dir: Path, controller: DesktopController, port: int = 0) -> tuple[ThreadingHTTPServer, str]:
+    """Serve ui_dir and the JSON endpoints on 127.0.0.1 in a daemon thread; return the server and its URL."""
+    handler = type("UiHandler", (_Handler,), {"routes": _routes(controller)})
+    server = ThreadingHTTPServer(("127.0.0.1", port), partial(handler, directory=str(ui_dir)))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/"
+
+
+def launch_desktop(app_name: str = "todo", model_key: str | None = None, glass: str = "clear",
+                   reasoning: bool = False, session_file: Path | None = None, browser: bool = False,
+                   port: int = 0) -> None:
+    controller = DesktopController(app_name, model_key, glass, reasoning, session_file)
+    if not browser:
+        try:
+            import webview
+        except ImportError as error:
+            raise SystemExit("The desktop window needs pywebview: pip install 'musdk-ai[desktop]' "
+                             "or uv sync --extra desktop (or pass --browser).") from error
+    server, url = start_ui_server(UI_DIR, controller, port)
+    title = f"MuSDK: {controller.get_bootstrap()['title']}"
+    try:
+        if browser:
+            print(f"Serving {title} at {url} (Ctrl+C to stop)")
+            webbrowser.open(url)
+            threading.Event().wait()
+        else:
+            webview.create_window(title, url, js_api=DesktopBridge(controller), width=1180, height=780)
+            webview.start()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="ui/app.py", description="MuSDK desktop demo.")
+    parser.add_argument("--app", choices=("todo", "table"), default="todo")
+    parser.add_argument("--model", choices=MODEL_ORDER, help="default: the first available of crivo, laya, lexical")
+    parser.add_argument("--glass", choices=GLASS_MODES, default="clear")
+    parser.add_argument("--reasoning", action="store_true", help="run the reasoning layer")
+    parser.add_argument("--session-file", type=Path, help="JSON session file kept across restarts")
+    parser.add_argument("--browser", action="store_true", help="open a browser tab instead of a window")
+    parser.add_argument("--port", type=int, default=0, help="local port (default: any free port)")
+    args = parser.parse_args(argv)
+    try:
+        launch_desktop(args.app, args.model, args.glass, args.reasoning, args.session_file, args.browser, args.port)
+    except ValueError as error:
+        parser.error(str(error))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
