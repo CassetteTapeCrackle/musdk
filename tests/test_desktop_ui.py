@@ -197,6 +197,20 @@ def test_ui_server_serves_bootstrap_telemetry_and_send():
         server.server_close()
 
 
+def test_ui_server_serves_the_demo_page_widget_and_components():
+    server, url = ui_app.start_ui_server(UI_DIR, _controller())
+    try:
+        with urllib.request.urlopen(url) as response:
+            assert response.status == 200 and "demo.js" in response.read().decode()
+        with urllib.request.urlopen(url + "src/musdkWidget.js") as response:
+            assert response.status == 200 and "javascript" in response.headers["Content-Type"]
+        with urllib.request.urlopen(url + "components.html") as response:
+            assert response.status == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_bridge_exposes_the_controller_methods():
     names = ["get_bootstrap", "send_message", "confirm_pending", "cancel_pending", "toggle_todo",
              "reset_state", "switch_model", "poll_telemetry"]
