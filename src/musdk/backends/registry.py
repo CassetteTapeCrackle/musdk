@@ -30,6 +30,7 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+from musdk.contract.registry import PluginLoadError
 from musdk.runtime.decision import Backend
 
 BACKEND_NAMES = (
@@ -50,9 +51,12 @@ _PLUGINS: dict[str, Callable[..., Backend]] = {}
 
 
 def register_backend(name: str, factory: Callable[..., Backend]) -> None:
-    """Add a backend plugin. ``factory(path, **kwargs)`` builds it; a taken name raises ValueError."""
+    """Add a backend plugin. ``factory(path, **kwargs)`` builds it. Registering the same
+    (name, factory) pair again is a no-op; a taken name with another factory raises ValueError."""
     if not name or ":" in name:
         raise ValueError(f"backend name {name!r} must be non-empty and contain no ':'")
+    if name in _PLUGINS and _PLUGINS[name] is factory:
+        return
     if name == "oracle" or name in BACKEND_NAMES or name in _PLUGINS:
         raise ValueError(f"backend {name!r} is already registered")
     _PLUGINS[name] = factory
@@ -150,15 +154,29 @@ def build_backend(spec: str, path: str | None = None, **kwargs: object) -> Backe
 
 def _load_plugins() -> None:
     """Import the modules named in MUSDK_BACKENDS and load the "musdk.backends" entry
-    points; each registers its backend with register_backend. A loaded entry point that is callable is called."""
-    for module in filter(None, (name.strip() for name in os.environ.get("MUSDK_BACKENDS", "").split(","))):
-        importlib.import_module(module)
+    points; each registers its backend with register_backend. A loaded entry point that is callable is called.
+    A failure raises PluginLoadError naming the source and plugin."""
+    modules = (name.strip() for name in os.environ.get("MUSDK_BACKENDS", "").split(","))
+    for module in dict.fromkeys(filter(None, modules)):
+        try:
+            importlib.import_module(module)
+        except Exception as exc:
+            raise _plugin_error("MUSDK_BACKENDS", module, exc) from exc
     from importlib.metadata import entry_points
 
     for plugin in entry_points(group="musdk.backends"):
-        loaded = plugin.load()
-        if callable(loaded):
-            loaded()
+        dist = getattr(plugin, "dist", None)
+        source = f"the musdk.backends entry point {plugin.value!r}, distribution {getattr(dist, 'name', 'unknown')!r}"
+        try:
+            loaded = plugin.load()
+            if callable(loaded):
+                loaded()
+        except Exception as exc:
+            raise _plugin_error(source, plugin.name, exc) from exc
+
+
+def _plugin_error(source: str, name: str, exc: Exception) -> PluginLoadError:
+    return PluginLoadError(f"backend plugin {name!r} from {source} failed to load: {type(exc).__name__}: {exc}")
 
 
 _load_plugins()

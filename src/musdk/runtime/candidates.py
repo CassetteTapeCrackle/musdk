@@ -16,12 +16,25 @@ from musdk.backends.lexical import STOP_WORDS, words
 from musdk.contract.schema import LanguageHints
 from musdk.runtime.dates import MONTHS, WEEKDAYS
 
-# A quote does not open right after a letter or digit, nor close right before one, so "I'm" is not a quote.
-_QUOTED = re.compile(r"""(?<![A-Za-z0-9])['"`“‘]([^'"`”’]{1,200})['"`”’](?![A-Za-z0-9])""")
-# The same quote rule as _QUOTED, for the whole span with its quote marks.
-_QUOTED_SPAN = re.compile(r"""(?<![A-Za-z0-9])['"`“‘][^'"`’”]{1,200}['"`’”](?![A-Za-z0-9])""")
-_WORD = re.compile(r"[A-Za-z][A-Za-z0-9'+-]*")
-_BREAKS = re.compile(r"[,;:()]|\b(?:and|or|then|with|from|in|on|of|into|to|for|by|as)\b", re.IGNORECASE)
+
+def _quote_pattern(opener: str, closer: str) -> str:
+    """One quote form: escapes are kept inside the span, and an apostrophe between two word characters
+    is part of it, so "Bob's party" and 'Don't panic' are read whole."""
+    inner = rf"\\.|[^{re.escape(closer)}\\]"
+    if opener in "'‘":
+        inner += rf"|(?<=\w){re.escape(closer)}(?=\w)"
+    return rf"{re.escape(opener)}((?:{inner}){{1,200}}){re.escape(closer)}"
+
+
+# A quote does not open right after a word character, nor close right before one, so "I'm" is not a quote.
+_QUOTED = re.compile(r"(?<!\w)(?:" + "|".join(
+    _quote_pattern(opener, closer) for opener, closer in
+    [('"', '"'), ("'", "'"), ("`", "`"), ("“", "”"), ("‘", "’")]) + r")(?!\w)")
+_ESCAPED_QUOTE = re.compile(r"\\([\"'`“”‘’])")
+# A number (with decimals, a currency sign and a unit such as "3pm") or a word of any script.
+_WORD = re.compile(r"[$€£]?\d+(?:[.,]\d+)*(?:[^\W\d_][\w'’+-]*)?|[^\W\d_][\w'’+-]*")
+_BREAKS = re.compile(r"(?<!\d),|,(?!\d)|[;:()]|\b(?:and|or|then|with|from|in|on|of|into|to|for|by|as)\b",
+                     re.IGNORECASE)
 
 # Words that describe the request rather than name a value ("add buy milk", "please"). An app adds
 # its own through LanguageHints.command_words.
@@ -78,10 +91,11 @@ def _dedup(values: Iterable[str], strip: bool = True) -> list[str]:
 
 def quoted(text: str) -> list[str]:
     """Quoted spans, exactly as written."""
-    return _dedup((m.group(1) for m in _QUOTED.finditer(text)), strip=False)
+    spans = (next(group for group in m.groups() if group is not None) for m in _QUOTED.finditer(text))
+    return _dedup((_ESCAPED_QUOTE.sub(r"\1", span) for span in spans), strip=False)
 
 
-def phrases(text: str, max_words: int = 4, limit: int = 40,
+def phrases(text: str, max_words: int = 4, limit: int = 63,
             known_titles: Iterable[str] = (), hints: LanguageHints = _NO_HINTS) -> list[str]:
     """Runs of up to max_words content words, plus conservative title phrases.
 
@@ -92,19 +106,45 @@ def phrases(text: str, max_words: int = 4, limit: int = 40,
     hints are the app's LanguageHints: its item nouns, command words, title boundary words and the
     blockers that rule a known title out. Without hints no app-specific word is known.
     """
-    masked = text
-    for span in quoted(text):
-        masked = masked.replace(span, " , ")
+    masked = _QUOTED.sub(" , ", text)
     drop = STOP_WORDS | COMMAND_WORDS | {word.lower() for word in hints.command_words}
     out = []
     for chunk in _BREAKS.split(masked):
-        words = [w for w in _WORD.findall(chunk) if w.lower() not in drop and len(w) > 1]
-        for n in range(1, max_words + 1):
-            out += [" ".join(words[i: i + n]) for i in range(len(words) - n + 1)]
+        for run in _runs(chunk, drop):
+            for n in range(1, max_words + 1):
+                out += [" ".join(run[i: i + n]) for i in range(len(run) - n + 1)]
     masked_titles = _QUOTED.sub(lambda match: ";" + " " * (len(match.group(0)) - 1), text)
-    out += _title_phrases(text, masked_titles, known_titles, max_words, _item_filler(hints.item_nouns),
-                          drop, hints)
-    return _dedup(out)[:limit]
+    titles = _dedup(_title_phrases(text, masked_titles, known_titles, max_words, _item_filler(hints.item_nouns),
+                                   drop, hints))
+    return _fit(_dedup(out + titles), set(titles), limit)
+
+
+def _runs(chunk: str, drop: set[str]) -> Iterable[list[str]]:
+    """Content words of a chunk, in runs: a symbol or other punctuation between two words ends a run."""
+    run: list[str] = []
+    end = None
+    for match in _WORD.finditer(chunk):
+        word = match.group(0)
+        if run and chunk[end:match.start()].strip():
+            yield run
+            run = []
+        end = match.end()
+        if word.lower() not in drop and (len(word) > 1 or not (word.isascii() and word.isalpha())):
+            run.append(word)
+    if run:
+        yield run
+
+
+def _fit(found: list[str], titles: set[str], limit: int) -> list[str]:
+    """The first limit phrases, but title phrases are never the ones cut: content phrases go first, last first."""
+    excess = len(found) - limit
+    kept = []
+    for phrase in reversed(found):
+        if excess > 0 and phrase not in titles:
+            excess -= 1
+        else:
+            kept.append(phrase)
+    return kept[::-1][:limit]
 
 
 def _item_filler(item_nouns: Iterable[str]) -> re.Pattern[str] | None:
@@ -200,7 +240,7 @@ def spans(text: str, value: str) -> list[tuple[int, int]]:
 
 def mask_quoted(text: str, fill: str = "x") -> str:
     """The text with every quoted span replaced by fill characters of the same length."""
-    return _QUOTED_SPAN.sub(lambda match: fill * len(match.group(0)), text)
+    return _QUOTED.sub(lambda match: fill * len(match.group(0)), text)
 
 
 def has_phrase(request: str, value: str, hints: LanguageHints = _NO_HINTS) -> bool:

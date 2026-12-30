@@ -14,6 +14,7 @@ changes the model's answer) but cannot be taken again.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -64,8 +65,17 @@ def value_options(arg: Arg, request: str, state: object, today: date,
         return options
     if arg.kind == "date":
         return date_candidates(request, today)
-    # shortcut: the backend takes 64 options, so a state with more items needs a first filtering question.
-    return item_options[arg.kind](state)[:63]
+    if arg.kind not in item_options:
+        raise ValueError(
+            f"argument {arg.name!r} has kind {arg.kind!r}: use 'text', 'date' or a kind listed in "
+            f"item_options ({', '.join(sorted(item_options)) or 'none'})")
+    items = item_options[arg.kind](state)
+    if len(items) > 63:
+        # shortcut: the backend takes 64 options, so a state with more items needs a first filtering question.
+        warnings.warn(
+            f"{len(items)} {arg.kind!r} items for argument {arg.name!r}: only the first 63 are offered",
+            UserWarning, stacklevel=2)
+    return items[:63]
 
 
 def known_item_names(state: object, item_options: Mapping[str, Callable[[object], list[Option]]],

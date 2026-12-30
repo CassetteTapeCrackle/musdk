@@ -85,3 +85,72 @@ def test_known_title_blockers_come_from_the_hints():
 def test_spans_find_whole_words_only_case_ignored():
     assert spans("Buy milk, then buymilk, then MILK", "milk") == [(4, 8), (29, 33)]
     assert spans("anything", "  ") == []
+
+
+@pytest.mark.parametrize(("request_text", "value"), [
+    ("change amount to 51.20", "51.20"),
+    ("pay $51.20 for rent", "$51.20"),
+    ("add 3 coffees for 12", "3"),
+    ("add 3 coffees for 12", "12"),
+    ("add 3 coffees for 12", "3 coffees"),
+    ("price 1,200 euros", "1,200"),
+    ("meet at 3pm", "3pm"),
+])
+def test_numbers_decimals_and_amounts_are_candidates(request_text, value):
+    assert value in phrases(request_text)
+
+
+def test_a_number_inside_a_phrase_is_kept():
+    found = phrases("buy an iPhone 15 pro")
+    assert "iPhone 15 pro" in found
+    assert "iPhone pro" not in found
+
+
+@pytest.mark.parametrize(("request_text", "value"), [
+    ('add "Bob\'s birthday party"', "Bob's birthday party"),
+    ('rename it to "Don\'t panic: a guide"', "Don't panic: a guide"),
+    ("add 'Don't panic' now", "Don't panic"),
+    ("add ‘Bob’s party’ now", "Bob’s party"),
+    ('add "say \\"hi\\" twice"', 'say "hi" twice'),
+    ("add 'it\\'s fine'", "it's fine"),
+    ("add `x`", "x"),
+    ("add “curly quotes”", "curly quotes"),
+])
+def test_quoted_reads_apostrophes_and_escaped_quotes_inside_a_span(request_text, value):
+    assert quoted(request_text) == [value]
+
+
+def test_quoted_ignores_contractions_and_plural_possessives():
+    assert quoted("I'm sure the dogs' toys and cats' beds are fine") == []
+
+
+def test_phrases_cut_a_quoted_span_with_an_apostrophe_out_of_the_content_phrases():
+    found = phrases('rename it to "Bob\'s birthday party" and buy milk')
+    assert "birthday" not in " ".join(found)
+    assert "milk" in found
+
+
+@pytest.mark.parametrize(("request_text", "expected"), [
+    ("café au lait", ["café", "au lait", "café au lait"]),
+    ("Zoë's résumé", ["Zoë's", "résumé", "Zoë's résumé"]),
+    ("«réunion équipe»", ["réunion équipe"]),
+    ("买牛奶", ["买牛奶"]),
+])
+def test_non_ascii_words_stay_whole(request_text, expected):
+    found = phrases(request_text)
+    assert all(value in found for value in expected)
+    assert not {"caf", "Zo", "sum"} & set(found)
+
+
+def test_phrases_do_not_join_words_across_symbols_or_punctuation():
+    found = phrases("buy eggs & bread, milk / butter - jam")
+    assert {"eggs", "bread", "milk", "butter", "jam"} <= set(found)
+    assert not any(phrase in found for phrase in ("eggs bread", "bread milk", "milk butter", "butter jam"))
+
+
+def test_phrases_fit_the_63_options_a_question_takes_and_keep_title_phrases():
+    request = "add call the bank for tomorrow, then " + " ".join(f"item{i}" for i in range(40))
+    found = phrases(request, hints=HINTS)
+    assert len(found) == 63
+    assert "call the bank" in found
+    assert len(phrases(" ".join(f"w{i}" for i in range(100)))) == 63
